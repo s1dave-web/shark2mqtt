@@ -628,6 +628,19 @@ def _robot_svg(px: float, py: float, heading: float, rr: float, beam: bool) -> s
     return "".join(parts)
 
 
+def svg_to_png(svg: str, scale: float = 1.5) -> bytes | None:
+    """Rasterise an SVG to PNG with cairosvg, or None if it isn't installed.
+
+    Used for the MQTT camera entity, which Home Assistant serves as a raster
+    image (it can't carry an SVG content type).
+    """
+    try:
+        import cairosvg  # optional; needs the cairo library (in the image already)
+    except ImportError:
+        return None
+    return cairosvg.svg2png(bytestring=svg.encode("utf-8"), scale=scale)
+
+
 def live_pose(value: Any) -> tuple[float, float, float] | None:
     """Parse telemetry ``LiveLocation`` ({x_coord, y_coord, theta}), JSON or dict."""
     if isinstance(value, str):

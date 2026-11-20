@@ -173,13 +173,15 @@ def mqtt_client():
 @pytest.mark.asyncio
 async def test_publish_map_announces_an_svg_image_entity(mqtt_client):
     await mqtt_client.publish_map(_device(), "<svg>plan</svg>")
-    (cfg_topic, cfg), _ = mqtt_client._publish.call_args_list[0]
+    # any camera entity from an earlier map_entity setting is removed first
+    assert mqtt_client._publish.call_args_list[0].args == ("homeassistant/camera/shark2mqtt_DSN1_map/config", "")
+    (cfg_topic, cfg), _ = mqtt_client._publish.call_args_list[1]
     assert cfg_topic == "homeassistant/image/shark2mqtt_DSN1_map/config"
     assert cfg["image_topic"] == "shark2mqtt/DSN1/map"
     assert cfg["content_type"] == "image/svg+xml"
     assert cfg["unique_id"] == "shark2mqtt_DSN1_map"
     assert cfg["object_id"] == "test_shark_floor_plan"
-    (img_topic, payload), kwargs = mqtt_client._publish.call_args_list[1]
+    (img_topic, payload), kwargs = mqtt_client._publish.call_args_list[2]
     assert (img_topic, payload, kwargs["retain"]) == ("shark2mqtt/DSN1/map", "<svg>plan</svg>", True)
 
 
@@ -188,7 +190,7 @@ async def test_publish_map_skips_an_unchanged_plan(mqtt_client):
     dev = _device()
     await mqtt_client.publish_map(dev, "<svg>v1</svg>")
     await mqtt_client.publish_map(dev, "<svg>v1</svg>")
-    assert mqtt_client._publish.await_count == 2      # config + image, once
+    assert mqtt_client._publish.await_count == 3      # clear camera + config + image, once
     await mqtt_client.publish_map(dev, "<svg>v2</svg>")
     assert mqtt_client._publish.await_count == 4      # changed plan is re-sent
 

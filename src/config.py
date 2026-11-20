@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     # "classic" (room outlines, optional scan) or "app" (SharkClean-style,
     # with the dock and the robot's live position while it cleans)
     map_style: str = Field(default="classic", pattern=r"^(classic|app)$")
+    # Publish the map as an MQTT "image" (SVG) or "camera" (PNG, like other
+    # vacuum integrations; needs cairosvg, falls back to image without it)
+    map_entity: str = Field(default="image", pattern=r"^(image|camera)$")
     # Log the robot's live position on every poll while it is away from the
     # dock, to measure how often the cloud updates it.
     map_log_position: bool = False

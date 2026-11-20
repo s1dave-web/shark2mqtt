@@ -291,3 +291,42 @@ def test_position_log_reports_changes_and_hold_times(caplog):
     assert "moved 0.50 m after 10.0s" in text
     assert "live_location_switch 0 -> 1" in text
     assert text.rstrip().endswith("docked")
+
+
+@pytest.fixture
+def camera_client():
+    from src.mqtt_client import MqttClient
+
+    client = MqttClient(MagicMock(mqtt_prefix="shark2mqtt", map_entity="camera"))
+    client._publish = AsyncMock()
+    return client
+
+
+def _map_device():
+    dev = MagicMock()
+    dev.dsn, dev.product_name = "DSN1", "Test Shark"
+    dev.device_info = {"identifiers": ["shark2mqtt_DSN1"], "name": "Test Shark"}
+    return dev
+
+
+@pytest.mark.asyncio
+async def test_camera_entity_gets_a_png(camera_client):
+    pytest.importorskip("cairosvg")
+    svg = render_app_svg(make_map(), docked=True)
+    await camera_client.publish_map(_map_device(), svg)
+    calls = [c.args for c in camera_client._publish.call_args_list]
+    assert calls[0] == ("homeassistant/image/shark2mqtt_DSN1_map/config", "")  # old image entity removed
+    topic, cfg = calls[1]
+    assert topic == "homeassistant/camera/shark2mqtt_DSN1_map/config"
+    assert cfg["topic"] == "shark2mqtt/DSN1/map/camera" and cfg["image_encoding"] == "b64"
+    assert calls[2][0] == "shark2mqtt/DSN1/map/camera"
+    assert base64.b64decode(calls[2][1])[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.mark.asyncio
+async def test_camera_falls_back_to_image_without_cairosvg(camera_client, monkeypatch, caplog):
+    monkeypatch.setattr("src.mqtt_client.svg_to_png", lambda svg: None)
+    await camera_client.publish_map(_map_device(), "<svg>plan</svg>")
+    topics = [c.args[0] for c in camera_client._publish.call_args_list]
+    assert "homeassistant/image/shark2mqtt_DSN1_map/config" in topics
+    assert "needs the cairosvg package" in caplog.text
