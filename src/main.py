@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import signal
 
 from typing import Any
@@ -119,6 +120,7 @@ async def _publish_floor_plan(
     device: SharkVacuum,
     mard: MardData | None,
     rendered: dict[str, Any],
+    trails: dict[str, list[tuple[float, float]]] | None = None,
 ) -> None:
     """Render the device's MARD as a floor plan and publish it, once per file.
 
@@ -128,14 +130,24 @@ async def _publish_floor_plan(
     if not config.map_image or mard is None or not isinstance(mard.raw, bytes):
         return
     robot = None
+    trail: list[tuple[float, float]] = []
     docked = device.ha_state == "docked"
-    if config.map_style == "app" and not docked:
-        robot = live_pose(device.live_location)
+    if config.map_style == "app":
+        if trails is None:
+            trails = {}
+        if docked:
+            trails.pop(device.dsn, None)  # a new clean starts a new trail
+        else:
+            robot = live_pose(device.live_location)
+            trail = trails.setdefault(device.dsn, [])
+            if robot and (not trail or math.dist(trail[-1], robot[:2]) >= 0.05):
+                trail.append(robot[:2])
+                del trail[:-5000]
     # Redraw when the file changes or (app style) the robot moves ~10 cm
     # or turns ~6 degrees.
     key: Any = mard.raw
     if config.map_style == "app":
-        key = (id(mard.raw), docked, tuple(round(v, 1) for v in robot) if robot else None)
+        key = (id(mard.raw), docked, tuple(round(v, 1) for v in robot) if robot else None, len(trail))
         if rendered.get(device.dsn) == key:
             return
     elif rendered.get(device.dsn) is mard.raw:
@@ -144,7 +156,7 @@ async def _publish_floor_plan(
     try:
         if config.map_style == "app":
             mard_dict = json.loads(mard.raw.decode("utf-8"))
-            svg = render_app_svg(mard_dict, robot=robot, docked=docked)
+            svg = render_app_svg(mard_dict, robot=robot, docked=docked, trail=trail)
             if svg is None:  # unrecognised map data: fall back to the classic plan
                 svg = render_map_svg(mard.raw, show_scan=config.map_show_scan)
         else:
@@ -221,6 +233,8 @@ async def poll_loop(
     skegox_mard_cache: dict[str, MardData] = {}
     # MARD file last rendered per device, so the plan is drawn once per file.
     rendered_maps: dict[str, Any] = {}
+    # Positions seen during the current clean, per device (app map style).
+    map_trails: dict[str, list[tuple[float, float]]] = {}
 
     while True:
         any_active = False
@@ -292,7 +306,7 @@ async def poll_loop(
                 # Floor plan from whichever MARD supplied the rooms.
                 await _publish_floor_plan(
                     mqtt, config, device,
-                    skegox_mard if skegox_mard.rooms else ayla, rendered_maps,
+                    skegox_mard if skegox_mard.rooms else ayla, rendered_maps, map_trails,
                 )
                 await mqtt.publish_state(device, prev_error=prev_errors)
                 prev_errors[device.dsn] = device.error_code

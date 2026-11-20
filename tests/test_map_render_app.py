@@ -101,7 +101,7 @@ def test_fit_recovers_mirrored_axes():
 
 
 def _robot_centre(svg: str) -> tuple[float, float]:
-    m = re.search(r'<circle cx="([\d.]+)" cy="([\d.]+)" r="[\d.]+" fill="#2d2d32"', svg)
+    m = re.search(r'<g transform="translate\(([\d.]+),([\d.]+)\) rotate', svg)
     return float(m.group(1)), float(m.group(2))
 
 
@@ -176,3 +176,29 @@ async def test_app_style_falls_back_to_classic_for_unknown_data():
     await _publish_floor_plan(mqtt, _cfg(), _device(), mard, {})
     assert mqtt.publish_map.await_count == 1
     assert ">Den<" in mqtt.publish_map.await_args.args[1]
+
+
+def test_trail_draws_cleaned_floor_and_pale_rooms():
+    mard = make_map()
+    idle = render_app_svg(mard, robot=(-0.5, -0.5, 0.0))
+    busy = render_app_svg(mard, robot=(-0.5, -0.5, 0.0), trail=[(-1.0, -1.5), (-0.5, -0.5)])
+    assert 'id="dots"' not in idle and "#f1f0f5" not in idle
+    assert 'id="dots"' in busy and "#f1f0f5" in busy and 'clip-path="url(#rooms)"' in busy
+    assert 'id="beam"' in busy  # sensor beam while moving
+    assert 'id="beam"' not in render_app_svg(mard, docked=True)
+
+
+@pytest.mark.asyncio
+async def test_trail_builds_while_cleaning_and_resets_on_dock():
+    mqtt, rendered, trails = AsyncMock(), {}, {}
+    mard = parse_mard(json.dumps(make_map()).encode(), "Shark", "SND1", source="test")
+    dev = _device()
+    for x in (-1.0, -0.98, -0.5, 0.0):  # the 2 cm step is ignored
+        dev.live_location = {"x_coord": x, "y_coord": -1.0, "theta": 0}
+        await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, trails)
+    assert trails["SND1"] == [(-1.0, -1.0), (-0.5, -1.0), (0.0, -1.0)]
+    assert 'id="dots"' in mqtt.publish_map.await_args.args[1]
+    dev.ha_state = "docked"
+    await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, trails)
+    assert "SND1" not in trails
+    assert 'id="dots"' not in mqtt.publish_map.await_args.args[1]

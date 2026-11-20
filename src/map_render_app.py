@@ -37,11 +37,14 @@ logger = logging.getLogger(__name__)
 PX_PER_M = 80.0
 MARGIN_M = 0.6
 HALO_M = 0.30          # grey border around the rooms
-ROBOT_R_M = 0.17       # ~34 cm robot
+ROBOT_R_M = 0.19       # ~34 cm robot, drawn a touch larger to read well
 
 BG = "#fafafc"
 HALO = "#d9d9de"
 ROOM_FILL = "#ddccf7"
+ROOM_IDLE = "#f1f0f5"   # rooms not yet cleaned, while a clean is running
+SWATH_M = 0.34          # cleaned width per pass
+DOT = "#8a3cf2"
 ROOM_LINE = "#7a1ff0"
 FURN = (200, 200, 205, 255)
 FURN_SHADOW = (150, 150, 158, 255)
@@ -260,11 +263,15 @@ def _furniture_png(m: dict[str, Any], colour: tuple[int, int, int, int]) -> byte
 
 
 def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | None = None,
-                   docked: bool = False) -> str | None:
+                   docked: bool = False,
+                   trail: list[tuple[float, float]] | None = None) -> str | None:
     """SVG floor plan in the app's style.
 
     ``robot`` is the live pose (x, y, heading) in metres. When ``docked`` (or
-    no pose is known) the robot is drawn on its dock.
+    no pose is known) the robot is drawn on its dock. ``trail`` is the list of
+    positions seen during the current clean; it is drawn as cleaned floor
+    (dotted, clipped to the rooms) and the rest of each room is drawn pale,
+    as the app does mid-clean.
     """
     try:
         m = parse_map(mard)
@@ -308,8 +315,30 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
     for r in m["rooms"]:
         out.append(f'<polygon points="{poly(r["pts"])}" fill="{HALO}" stroke="{HALO}" '
                    f'stroke-width="{halo_px:.0f}" stroke-linejoin="round"/>')
+    cleaning = bool(trail) and not docked
+    base = ROOM_IDLE if cleaning else ROOM_FILL
     for r in m["rooms"]:
-        out.append(f'<polygon points="{poly(r["pts"])}" fill="{ROOM_FILL}"/>')
+        out.append(f'<polygon points="{poly(r["pts"])}" fill="{base}"/>')
+    if cleaning:
+        dot = 0.09 * k
+        clip = "".join(f'<polygon points="{poly(r["pts"])}"/>' for r in m["rooms"])
+        out.append(
+            f'<defs><clipPath id="rooms">{clip}</clipPath>'
+            f'<pattern id="dots" width="{dot:.1f}" height="{dot:.1f}" patternUnits="userSpaceOnUse">'
+            f'<circle cx="{dot / 2:.1f}" cy="{dot / 2:.1f}" r="{dot * 0.16:.1f}" fill="{DOT}"/>'
+            f'</pattern></defs>')
+        path = " ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in trail)
+        if len(trail) == 1:
+            x0, y0 = trail[0]
+            for paint in (ROOM_FILL, "url(#dots)"):
+                out.append(f'<circle cx="{X(x0):.1f}" cy="{Y(y0):.1f}" r="{SWATH_M * k / 2:.1f}" '
+                           f'fill="{paint}" clip-path="url(#rooms)"/>')
+        else:
+            # solid lavender first, then the dots on top (no tile seams)
+            for paint in (ROOM_FILL, "url(#dots)"):
+                out.append(f'<polyline points="{path}" fill="none" stroke="{paint}" '
+                           f'stroke-width="{SWATH_M * k:.1f}" stroke-linecap="round" '
+                           f'stroke-linejoin="round" clip-path="url(#rooms)"/>')
 
     # furniture: one PNG with the grid, stretched over the grid's footprint
     gx, gy = X(m["ox"]), Y(m["oy"] + m["h"] * m["res"])
@@ -334,14 +363,7 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
                    f'height="{rr * 2.1:.1f}" rx="{rr * 0.2:.1f}" fill="{ROBOT}" '
                    f'transform="rotate({deg:.1f} {bx:.1f} {by:.1f})"/>')
     if pose:
-        px, py, pa = X(pose[0]), Y(pose[1]), pose[2]
-        hx, hy = px + math.cos(pa) * rr * 0.85, py - math.sin(pa) * rr * 0.85
-        out.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{rr:.1f}" fill="{ROBOT}" '
-                   f'stroke="#141414" stroke-width="2"/>')
-        out.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{rr * 0.45:.1f}" fill="none" '
-                   f'stroke="#c8c8cd" stroke-width="2"/>')
-        out.append(f'<line x1="{px:.1f}" y1="{py:.1f}" x2="{hx:.1f}" y2="{hy:.1f}" '
-                   f'stroke="#c8c8cd" stroke-width="3" stroke-linecap="round"/>')
+        out.append(_robot_svg(X(pose[0]), Y(pose[1]), pose[2], rr, beam=cleaning or (robot is not None)))
 
     # pill labels, centred on each room's bounding box
     fs = 22
@@ -358,6 +380,36 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
 
     out.append("</svg>")
     return "\n".join(out)
+
+
+def _robot_svg(px: float, py: float, heading: float, rr: float, beam: bool) -> str:
+    """Robot marker: dark body, front sensor bar, and a sensor beam when moving.
+
+    Drawn facing +x, then rotated to the heading (SVG angles run clockwise,
+    hence the minus).
+    """
+    deg = -math.degrees(heading)
+    parts = [f'<g transform="translate({px:.1f},{py:.1f}) rotate({deg:.1f})">']
+    if beam:
+        reach, spread = rr * 3.8, math.radians(32)
+        bx, by = math.cos(spread) * reach, math.sin(spread) * reach
+        parts.append(
+            '<defs><radialGradient id="beam" cx="0" cy="0" r="1" gradientUnits="objectBoundingBox" '
+            'fx="0" fy="0.5">'
+            f'<stop offset="0" stop-color="{ROOM_LINE}" stop-opacity="0.6"/>'
+            f'<stop offset="1" stop-color="{ROOM_LINE}" stop-opacity="0"/>'
+            '</radialGradient></defs>'
+            f'<path d="M{rr * 0.5:.1f},0 L{bx:.1f},{-by:.1f} A{reach:.1f},{reach:.1f} 0 0 1 {bx:.1f},{by:.1f} Z" '
+            'fill="url(#beam)"/>')
+    parts.append(f'<circle r="{rr:.1f}" fill="{ROBOT}" stroke="#141414" stroke-width="2"/>')
+    # sensor housing along the heading, lens at the front
+    parts.append(f'<rect x="{-rr * 0.62:.1f}" y="{-rr * 0.3:.1f}" width="{rr * 1.3:.1f}" '
+                 f'height="{rr * 0.6:.1f}" rx="{rr * 0.3:.1f}" fill="#cfcfd4"/>')
+    parts.append(f'<circle cx="{rr * 0.36:.1f}" r="{rr * 0.2:.1f}" fill="{ROBOT}"/>')
+    parts.append(f'<circle cx="{rr * 0.36:.1f}" r="{rr * 0.08:.1f}" fill="#cfcfd4"/>')
+    parts.append(f'<circle cx="{-rr * 0.3:.1f}" r="{rr * 0.11:.1f}" fill="#8e8e96"/>')
+    parts.append("</g>")
+    return "".join(parts)
 
 
 def live_pose(value: Any) -> tuple[float, float, float] | None:
