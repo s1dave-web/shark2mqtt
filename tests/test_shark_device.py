@@ -397,8 +397,9 @@ class TestDockWaterTanks:
         assert len(tanks) == 2
         assert all(c.args[1] == "" and c.kwargs["retain"] is True for c in tanks)
 class TestWetDryDiscovery:
-    """Wet/dry models get a Wet/Dry clean mode select + Deep button;
-    everything else keeps Normal/Matrix and has the Deep button retracted."""
+    """Wet/dry models get a Vacuum & Mop / Dry / Wet clean mode select and a
+    Clean All Areas button; everything else keeps Normal/Matrix and has the
+    button retracted. The old "Deep" button config is always retracted."""
 
     @pytest.fixture
     def client(self, mock_config):
@@ -412,10 +413,10 @@ class TestWetDryDiscovery:
                 return call.args[1]
         return None
 
-    def _deep_button_config(self, client):
+    def _button_config(self, client, suffix="_clean_all_areas"):
         for call in client._publish.call_args_list:
             topic = call.args[0]
-            if "/button/" in topic and topic.endswith("_deep/config"):
+            if "/button/" in topic and topic.endswith(f"{suffix}/config"):
                 return call.args[1]
         return None
 
@@ -425,19 +426,21 @@ class TestWetDryDiscovery:
         vac.rooms = ["Kitchen"]
         await client.publish_discovery(vac)
         config = self._clean_mode_config(client)
-        assert config["options"] == ["Wet", "Dry"]
+        assert config["options"] == ["Vacuum & Mop", "Dry", "Wet"]
 
     @pytest.mark.asyncio
-    async def test_wet_dry_device_gets_deep_button(self, client):
+    async def test_wet_dry_device_gets_clean_all_areas_button(self, client):
         vac = make_wet_dry_vacuum()
         vac.rooms = ["Kitchen"]
         await client.publish_discovery(vac)
-        config = self._deep_button_config(client)
-        assert config is not None
+        config = self._button_config(client)
+        assert config["name"] == "Clean All Areas"
         assert config["payload_press"] == "vacuum_and_mop"
+        assert config["object_id"].endswith("_clean_all_areas")
+        assert self._button_config(client, "_deep") == ""  # old entity removed
 
     @pytest.mark.asyncio
-    async def test_wet_dry_state_defaults_to_dry(self, client):
+    async def test_wet_dry_state_defaults_to_vacuum_and_mop(self, client):
         vac = make_wet_dry_vacuum()
         vac.rooms = ["Kitchen"]
         await client.publish_discovery(vac)
@@ -445,7 +448,7 @@ class TestWetDryDiscovery:
             (c.args[0], c.args[1]) for c in client._publish.call_args_list
             if c.args[0].endswith("/clean_mode/state")
         ]
-        assert states and states[-1][1] == "Dry"
+        assert states and states[-1][1] == "Vacuum & Mop"
 
     @pytest.mark.asyncio
     async def test_dry_only_device_keeps_normal_matrix_select(self, client):
@@ -456,16 +459,16 @@ class TestWetDryDiscovery:
         assert config["options"] == ["Normal", "Matrix"]
 
     @pytest.mark.asyncio
-    async def test_deep_button_retracted_for_dry_only_devices(self, client):
+    async def test_clean_all_areas_retracted_for_dry_only_devices(self, client):
         vac = make_vacuum()
         vac.rooms = ["Kitchen"]
         await client.publish_discovery(vac)
-        config = self._deep_button_config(client)
+        config = self._button_config(client)
         assert config is not None
         assert config == ""
 
     @pytest.mark.asyncio
-    async def test_stale_matrix_mode_falls_back_to_dry(self, client):
+    async def test_stale_matrix_mode_falls_back_to_vacuum_and_mop(self, client):
         vac = make_wet_dry_vacuum()
         vac.rooms = ["Kitchen"]
         client._clean_modes[vac.dsn] = "Matrix"  # stale from an older model
@@ -474,4 +477,4 @@ class TestWetDryDiscovery:
             (c.args[0], c.args[1]) for c in client._publish.call_args_list
             if c.args[0].endswith("/clean_mode/state")
         ]
-        assert states and states[-1][1] == "Dry"
+        assert states and states[-1][1] == "Vacuum & Mop"

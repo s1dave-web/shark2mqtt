@@ -264,8 +264,9 @@ def _make_wet_dry_device(dsn: str) -> SharkVacuum:
 
 
 @pytest.mark.asyncio
-async def test_wet_dry_room_button_defaults_to_dry_clean_type():
-    """Wet/dry models: room button dispatches clean_type from the select."""
+async def test_wet_dry_room_button_defaults_to_vacuum_and_mop():
+    """Wet/dry models: by default a room button runs "deep" (vacuum, then mop
+    hard floor only), like Clean All Areas."""
     dsn = "DSN123"
     device = _make_wet_dry_device(dsn)
     devices = {dsn: device}
@@ -277,7 +278,7 @@ async def test_wet_dry_room_button_defaults_to_dry_clean_type():
 
     handler.clean_rooms.assert_awaited_once_with(
         dsn, rooms=["Kitchen"], floor_id="FLOOR1",
-        clean_type="dry", clean_count=1, mode="UserRoom",
+        clean_type="deep", clean_count=1, mode="UserRoom",
         use_v3=False,
     )
 
@@ -305,6 +306,28 @@ async def test_wet_dry_room_button_wet_mode():
 
 
 @pytest.mark.asyncio
+async def test_wet_dry_room_button_dry_mode():
+    """Dry (vacuum only) is still available from the select."""
+    dsn = "DSN123"
+    device = _make_wet_dry_device(dsn)
+    devices = {dsn: device}
+
+    handler = AsyncMock()
+    messages = [
+        FakeMessage(f"shark2mqtt/{dsn}/clean_mode", "Dry"),
+        FakeMessage(f"shark2mqtt/{dsn}/clean_room", '{"room": "Kitchen"}'),
+    ]
+
+    await _run_listener_with_messages(messages, devices, handler=handler)
+
+    handler.clean_rooms.assert_awaited_once_with(
+        dsn, rooms=["Kitchen"], floor_id="FLOOR1",
+        clean_type="dry", clean_count=1, mode="UserRoom",
+        use_v3=False,
+    )
+
+
+@pytest.mark.asyncio
 async def test_wet_dry_stale_matrix_mode_ignored():
     """A stale Matrix mode must not map to UltraClean on wet/dry models."""
     dsn = "DSN123"
@@ -321,7 +344,7 @@ async def test_wet_dry_stale_matrix_mode_ignored():
 
     handler.clean_rooms.assert_awaited_once_with(
         dsn, rooms=["Kitchen"], floor_id="FLOOR1",
-        clean_type="dry", clean_count=1, mode="UserRoom",
+        clean_type="deep", clean_count=1, mode="UserRoom",
         use_v3=False,
     )
 

@@ -556,13 +556,14 @@ class MqttClient:
                 )
 
             # Clean mode select. Wet/dry-capable models (CleaningParameters
-            # present) clean the same rooms in wet (hard floors) or dry
-            # (whole room incl. carpet) mode, with a separate Deep button
-            # for the two-stage dry-then-mop run. Other models use the
+            # present) default to "Vacuum & Mop": the robot vacuums, then mops
+            # hard floor only, leaving detected carpet dry (cleantype "deep",
+            # as the Shark app's own schedules use). "Dry" (vacuum only) and
+            # "Wet" (mop only) remain for one-stage runs. Other models use the
             # legacy Normal vs Matrix single-stage modes.
             if device.has_wet_dry:
-                options = ["Wet", "Dry"]
-                default_mode = "Dry"
+                options = ["Vacuum & Mop", "Dry", "Wet"]
+                default_mode = "Vacuum & Mop"
             else:
                 options = ["Normal", "Matrix"]
                 default_mode = "Normal"
@@ -585,17 +586,18 @@ class MqttClient:
             )
 
             # "Clean All Areas" (wet/dry models only), named like the
-            # "Clean <room>" buttons: a whole-home clean with a dry
-            # pass on carpet, then wet pass on hard floor (operating mode 8,
-            # "cleantype": "deep" in the Shark app's schedules). Keeps the
-            # "deep" IDs so existing entities and automations carry on.
+            # "Clean <room>" buttons: a whole-home clean with a dry pass on
+            # carpet, then a wet pass on hard floor (operating mode 8). It was
+            # published as "Deep" (..._deep) before; retract that config.
+            await self._publish(f"{HA_DISCOVERY_PREFIX}/button/{uid}_deep/config", "", retain=True)
+            topic = f"{HA_DISCOVERY_PREFIX}/button/{uid}_clean_all_areas/config"
             if device.has_wet_dry:
                 await self._publish(
-                    f"{HA_DISCOVERY_PREFIX}/button/{uid}_deep/config",
+                    topic,
                     {
                         "name": "Clean All Areas",
-                        "unique_id": f"{uid}_deep",
-                        "object_id": f"{slug}_deep",
+                        "unique_id": f"{uid}_clean_all_areas",
+                        "object_id": f"{slug}_clean_all_areas",
                         "command_topic": f"{self._prefix}/{dsn}/send_command",
                         "payload_press": "vacuum_and_mop",
                         "icon": "mdi:home",
@@ -607,10 +609,7 @@ class MqttClient:
                     retain=True,
                 )
             else:
-                await self._publish(
-                    f"{HA_DISCOVERY_PREFIX}/button/{uid}_deep/config",
-                    "", retain=True,
-                )
+                await self._publish(topic, "", retain=True)
 
             # Publish current clean mode state
             mode = self._clean_modes.get(dsn, default_mode)
@@ -751,7 +750,7 @@ class MqttClient:
                     )
                 elif topic.endswith("/clean_mode"):
                     mode = payload.strip()
-                    valid_modes = ("Normal", "Matrix", "Wet", "Dry")
+                    valid_modes = ("Normal", "Matrix", "Wet", "Dry", "Vacuum & Mop")
                     if mode in valid_modes:
                         self._clean_modes[device_id] = mode
                         await self._publish(
@@ -787,12 +786,12 @@ class MqttClient:
 
         wet_dry = bool(device and getattr(device, "has_wet_dry", False))
         if wet_dry:
-            # Wet/dry models: the select drives clean_type, and room runs
-            # are always single-stage UserRoom (Deep is its own button).
+            # Wet/dry models: the select drives clean_type. "Vacuum & Mop"
+            # (the default) is "deep": vacuum, then mop hard floor only.
             mode = self._clean_modes.get(device_id)
-            if mode not in ("Wet", "Dry"):
-                mode = "Dry"
-            clean_type = "wet" if mode == "Wet" else "dry"
+            if mode not in ("Vacuum & Mop", "Wet", "Dry"):
+                mode = "Vacuum & Mop"
+            clean_type = {"Vacuum & Mop": "deep", "Wet": "wet", "Dry": "dry"}[mode]
             api_mode, clean_count = "UserRoom", 1
         else:
             mode = self._clean_modes.get(device_id, "Normal")
