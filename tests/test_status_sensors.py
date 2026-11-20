@@ -119,7 +119,7 @@ async def test_discovery_republishes_when_new_data_appears(mock_config):
     assert client._publish.await_count > first
 
 
-@pytest.mark.parametrize("code, text", [(0, "None"), (8, "Code 8")])
+@pytest.mark.parametrize("code, text", [(0, "No warning"), (8, "Code 8")])
 def test_warning_text_names_the_code(code, text):
     assert vacuum(Warning_Code=code).warning_text == text
 
@@ -149,7 +149,7 @@ async def test_alert_and_button_names(mock_config):
 
 
 
-@pytest.mark.parametrize("code, text", [(0, "None"), (5, "Code 5")])
+@pytest.mark.parametrize("code, text", [(0, "No dock error"), (5, "Code 5")])
 def test_dock_error_text(code, text):
     assert vacuum(DockErrorCode=code).dock_error_text == text
 

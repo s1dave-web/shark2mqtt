@@ -466,7 +466,7 @@ class MqttClient:
             retain=True,
         )
 
-        # Dock error in words ("None" / "Code N"), like Warning. It replaces
+        # Dock error in words ("No dock error" / "Code N"), like Warning. It replaces
         # the bare-number "Dock Error Code" sensor (..._dock_error), whose
         # config is retracted; the number stays in the vacuum's attributes.
         await self._publish(f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_dock_error/config", "", retain=True)

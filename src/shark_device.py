@@ -467,10 +467,11 @@ class SharkVacuum:
 
     @property
     def dock_error_text(self) -> str:
-        """The base station's error in words: "None", a known meaning, or "Code <n>"."""
+        """The base station's error in words: "No dock error", a known meaning,
+        or "Code <n>"."""
         code = self.dock_error_code
         if not code:
-            return "None"
+            return "No dock error"
         return DOCK_ERROR_CODES.get(code, f"Code {code}")
 
     @property
@@ -484,10 +485,13 @@ class SharkVacuum:
 
     @property
     def warning_text(self) -> str:
-        """The warning in words: "None", a known meaning, or "Code <n>"."""
+        """The warning in words: "No warning", a known meaning, or "Code <n>".
+
+        (Not "None": HA's MQTT sensor reads that payload as unknown.)
+        """
         code = self.warning_code
         if not code:
-            return "None"
+            return "No warning"
         return WARNING_CODES.get(code, f"Code {code}")
 
     @property
