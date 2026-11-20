@@ -245,3 +245,13 @@ async def test_router_writes_settings_like_the_app():
     skegox.set_desired_property.assert_awaited_once_with("SND1", "under_glow_lights", 0)
     await router.set_setting("DSN2", "button_sounds", 1)
     ayla.set_device_property.assert_awaited_once_with("DSN2", "SET_button_sounds", 1)
+
+
+@pytest.mark.asyncio
+async def test_find_robot_button(mock_config):
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    await client.publish_discovery(vacuum())
+    cfg = next(c.args[1] for c in client._publish.call_args_list if c.args[0].endswith("_locate/config"))
+    assert (cfg["name"], cfg["payload_press"]) == ("Find robot", "locate")
+    assert cfg["command_topic"].endswith("/command")

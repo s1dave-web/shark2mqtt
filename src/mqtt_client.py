@@ -594,6 +594,25 @@ class MqttClient:
                 config["device_class"] = device_class
             await self._publish(topic, {k: v for k, v in config.items() if v is not None}, retain=True)
 
+        # Find robot: the vacuum entity supports locate, but HA only shows it in
+        # the vacuum's dialog; a button puts it on the device page and makes it
+        # usable on dashboards and in automations. The robot plays its locator
+        # sound (Find_Device=1).
+        await self._publish(
+            f"{HA_DISCOVERY_PREFIX}/button/{uid}_locate/config",
+            {
+                "name": "Find robot",
+                "unique_id": f"{uid}_locate",
+                "object_id": f"{slug}_find_robot",
+                "command_topic": f"{self._prefix}/{dsn}/command",
+                "payload_press": "locate",
+                "icon": "mdi:map-marker-radius",
+                **self._availability(dsn),
+                "device": device.device_info,
+            },
+            retain=True,
+        )
+
         # Device trigger for error events (fires in HA automation UI)
         await self._publish(
             f"{HA_DISCOVERY_PREFIX}/device_automation/{uid}_error_trigger/config",
