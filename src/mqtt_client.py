@@ -584,7 +584,8 @@ class MqttClient:
                 retain=True,
             )
 
-            # Whole-home vacuum-then-mop button (wet/dry models only): dry
+            # "Clean All Areas" (wet/dry models only), named like the
+            # "Clean <room>" buttons: a whole-home clean with a dry
             # pass on carpet, then wet pass on hard floor (operating mode 8,
             # "cleantype": "deep" in the Shark app's schedules). Keeps the
             # "deep" IDs so existing entities and automations carry on.
@@ -592,12 +593,12 @@ class MqttClient:
                 await self._publish(
                     f"{HA_DISCOVERY_PREFIX}/button/{uid}_deep/config",
                     {
-                        "name": "Whole Home Clean (Vacuum & Mop)",
+                        "name": "Clean All Areas",
                         "unique_id": f"{uid}_deep",
                         "object_id": f"{slug}_deep",
                         "command_topic": f"{self._prefix}/{dsn}/send_command",
                         "payload_press": "vacuum_and_mop",
-                        "icon": "mdi:water-pump",
+                        "icon": "mdi:home",
                         "availability_topic": f"{self._prefix}/{dsn}/available",
                         "payload_available": "online",
                         "payload_not_available": "offline",

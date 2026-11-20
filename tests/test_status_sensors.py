@@ -143,5 +143,6 @@ async def test_alert_and_button_names(mock_config):
     assert names["error"] == "Error alert"
     assert names["warning"] == "Warning alert"
     assert names["warning_text"] == "Warning"
-    assert names["deep"] == "Whole Home Clean (Vacuum & Mop)"
-    assert calls[next(k for k in calls if k.endswith("_deep"))]["payload_press"] == "vacuum_and_mop"
+    assert names["deep"] == "Clean All Areas"
+    deep = calls[next(k for k in calls if k.endswith("_deep"))]
+    assert (deep["payload_press"], deep["icon"]) == ("vacuum_and_mop", "mdi:home")
