@@ -35,6 +35,8 @@ from .const import (
     PROP_GET_WATER_TANK_EMPTY,
     PROP_GET_WATER_TANK_INSTALLED,
     DOCK_ERROR_CODES,
+    RAW_SETTINGS,
+    SETTING_SWITCHES,
     WARNING_CODES,
     PROP_GET_RECOMMEND_RANDR,
     PROP_GET_REPLACE_BATTERY,
@@ -616,6 +618,22 @@ class SharkVacuum:
             return None
 
     @property
+    def settings(self) -> dict[str, str]:
+        """App settings as "ON"/"OFF" for the HA switches (only those reported)."""
+        out = {}
+        for key, (prop, _name, _icon) in SETTING_SWITCHES.items():
+            flag = self._get_flag(f"GET_{prop}")
+            if flag is not None:
+                out[key] = "ON" if flag else "OFF"
+        return out
+
+    @property
+    def raw_settings(self) -> dict[str, Any] | None:
+        """Unconfirmed settings, raw (see RAW_SETTINGS)."""
+        found = {k: self._properties[f"GET_{k}"] for k in RAW_SETTINGS if f"GET_{k}" in self._properties}
+        return found or None
+
+    @property
     def stain_settings(self) -> dict[str, Any] | None:
         """Raw stain-detection settings, to identify the app's "UV Stain
         Detect" toggle (stain_sensitivity changes with the clean settings the
@@ -680,7 +698,6 @@ class SharkVacuum:
         attrs.update({
             "battery_health": self.battery_health,
             "recharge_resume_suggested": self.recharge_resume_suggested,
-            "recharge_resume": self.recharge_resume,
             "mop_pad": self.mop_pad,
             "robot_water_tank": self.robot_water_tank,
             "cleaning_phase": self.cleaning_phase,
@@ -694,6 +711,10 @@ class SharkVacuum:
             attrs["floor_id"] = self.floor_id
         if self.stain_settings:
             attrs["stain_settings"] = self.stain_settings
+        if self.settings:
+            attrs["settings"] = self.settings
+        if self.raw_settings:
+            attrs["raw_settings"] = self.raw_settings
         if self.schedule:
             attrs["schedule"] = self.schedule
         return attrs

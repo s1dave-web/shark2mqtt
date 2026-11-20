@@ -406,3 +406,24 @@ async def test_mop_settings_only_available_when_the_mode_mops(mode, mop_settings
     published = {c.args[0]: c.args[1] for c in client._client.publish.call_args_list}
     assert published[f"shark2mqtt/{dsn}/clean_mode/state"] == mode
     assert published[f"shark2mqtt/{dsn}/mop_settings"] == mop_settings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload, value", [("ON", 1), ("OFF", 0), ("on", 1)])
+async def test_setting_switch_writes_the_property(payload, value):
+    dsn = "DSN123"
+    handler = AsyncMock()
+    await _run_listener_with_messages(
+        [FakeMessage(f"shark2mqtt/{dsn}/setting/under_glow", payload)],
+        {dsn: _make_wet_dry_device(dsn)}, handler=handler)
+    handler.set_setting.assert_awaited_once_with(dsn, "under_glow_lights", value)
+
+
+@pytest.mark.asyncio
+async def test_unknown_setting_is_ignored():
+    dsn = "DSN123"
+    handler = AsyncMock()
+    await _run_listener_with_messages(
+        [FakeMessage(f"shark2mqtt/{dsn}/setting/factory_reset", "ON")],
+        {dsn: _make_wet_dry_device(dsn)}, handler=handler)
+    handler.set_setting.assert_not_awaited()

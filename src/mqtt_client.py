@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import aiomqtt
 
+from .const import SETTING_SWITCHES
 from .map_render_app import svg_to_png
 from .shark_device import SharkVacuum
 
@@ -31,7 +32,7 @@ LEVELS = ["Eco", "Normal", "Max"]  # suction power / water flow, as in the app
 
 # Sensors announced only when the robot reports their data
 READABLE_SENSOR_KEYS = (
-    "battery_health", "recharge_resume_suggested", "recharge_resume", "mop_pad",
+    "battery_health", "recharge_resume_suggested", "mop_pad",
     "robot_water_tank", "cleaning_phase", "total_cleans", "total_clean_minutes",
     "total_clean_area_sqft", "clean_progress",
 )
@@ -52,6 +53,9 @@ class MqttClient:
         self._clean_modes: dict[str, str] = {}
         self._fan_speed_overrides: dict[str, str] = {}  # device_id -> user-set speed
         self._water_flow_overrides: dict[str, str] = {}  # device_id -> user-set flow level
+        # device_id -> {setting key: "ON"/"OFF"} set from HA, shown until the
+        # robot reports the same value (its shadow can lag a poll or two)
+        self._setting_overrides: dict[str, dict[str, str]] = {}
         self._published_rooms: dict[str, set[str]] = {}  # device_id -> room slugs
         self._discovery_sigs: dict[str, str] = {}  # device_id -> last published signature
         self._map_sigs: dict[str, str] = {}  # device_id -> hash of last published floor plan
@@ -218,6 +222,7 @@ class MqttClient:
                 # data shows up, so a late value must trigger a re-publish
                 "readable": sorted(k for k in READABLE_SENSOR_KEYS
                                    if device.to_attributes_payload().get(k) is not None),
+                "settings": sorted(device.settings),
             },
             sort_keys=True,
         )
@@ -518,12 +523,40 @@ class MqttClient:
         # "OK" for everything; retract them)
         for key in ("replace_battery", "recommend_randr"):
             await self._publish(f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_{key}/config", "", retain=True)
+        # the read-only Recharge & resume sensor is now a switch (below)
+        await self._publish(f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_recharge_resume/config", "", retain=True)
+
+        # Robot settings from the app's Settings page, as switches. Only the
+        # ones this robot reports; the rest are retracted.
+        reported = device.settings
+        for key, (_prop, name, icon) in SETTING_SWITCHES.items():
+            topic = f"{HA_DISCOVERY_PREFIX}/switch/{uid}_{key}/config"
+            if key not in reported:
+                await self._publish(topic, "", retain=True)
+                continue
+            await self._publish(
+                topic,
+                {
+                    "name": name,
+                    "unique_id": f"{uid}_{key}",
+                    "object_id": f"{slug}_{key}",
+                    "state_topic": f"{self._prefix}/{dsn}/attributes",
+                    "value_template": f"{{{{ value_json.settings.{key} }}}}",
+                    "command_topic": f"{self._prefix}/{dsn}/setting/{key}",
+                    "payload_on": "ON",
+                    "payload_off": "OFF",
+                    "entity_category": "config",
+                    "icon": icon,
+                    **self._availability(dsn),
+                    "device": device.device_info,
+                },
+                retain=True,
+            )
         attrs = device.to_attributes_payload()
         for key, name, options, icon, diagnostic in (
             ("battery_health", "Battery health", ["Good", "Replace"], "mdi:battery-heart-variant", True),
             ("recharge_resume_suggested", "Recharge & resume suggested", ["No", "Yes"],
              "mdi:battery-sync-outline", True),
-            ("recharge_resume", "Recharge & resume", ["On", "Off"], "mdi:battery-sync", True),
             ("mop_pad", "Mop pad", ["Attached", "Removed"], "mdi:water-outline", False),
             ("robot_water_tank", "Robot water tank", ["OK", "Empty", "Removed"], "mdi:cup-water", False),
             ("cleaning_phase", "Cleaning phase",
@@ -702,6 +735,15 @@ class MqttClient:
         if device.has_flow_mode and device.is_docked and dsn in self._water_flow_overrides:
             attributes_payload["water_flow"] = self._water_flow_overrides[dsn]
 
+        pending = self._setting_overrides.get(dsn)
+        if pending and "settings" in attributes_payload:
+            settings = attributes_payload["settings"]
+            for key, wanted in list(pending.items()):
+                if settings.get(key) == wanted:
+                    del pending[key]  # the robot has caught up
+                else:
+                    settings[key] = wanted
+
         await self._publish(f"{self._prefix}/{dsn}/state", state_payload, retain=True)
         await self._publish(f"{self._prefix}/{dsn}/attributes", attributes_payload, retain=True)
         await self._publish(f"{self._prefix}/{dsn}/available", available, retain=True)
@@ -754,6 +796,7 @@ class MqttClient:
         await self._client.subscribe(f"{self._prefix}/+/send_command")
         await self._client.subscribe(f"{self._prefix}/+/clean_room")
         await self._client.subscribe(f"{self._prefix}/+/clean_all")
+        await self._client.subscribe(f"{self._prefix}/+/setting/+")
         await self._client.subscribe(f"{self._prefix}/+/clean_mode")
 
         async for message in self._client.messages:
@@ -788,6 +831,16 @@ class MqttClient:
                     await self._handle_send_command(
                         command_handler, device_id, payload, devices,
                     )
+                elif "/setting/" in topic:
+                    key = topic.rsplit("/", 1)[-1]
+                    value = payload.strip().upper()
+                    if key in SETTING_SWITCHES and value in ("ON", "OFF"):
+                        prop = SETTING_SWITCHES[key][0]
+                        logger.info("Setting %s=%s for %s", prop, value, device_id)
+                        await command_handler.set_setting(device_id, prop, 1 if value == "ON" else 0)
+                        self._setting_overrides.setdefault(device_id, {})[key] = value
+                    else:
+                        logger.warning("Unknown setting command: %s %r", topic, payload)
                 elif topic.endswith("/clean_all"):
                     logger.info("clean_all button pressed for %s", device_id)
                     await self._handle_clean_all(command_handler, device_id, devices)

@@ -123,6 +123,24 @@ PROP_GET_WARNING_CODE = "GET_Warning_Code"
 # Unknown codes are shown as "Code <n>".
 WARNING_CODES: dict[int, str] = {}
 
+# Robot settings from the SharkClean app's Settings page, published as HA
+# switches: key -> (property, name, icon). Written as 1/0 to the desired shadow,
+# as the app does (it writes Evacuate_Resume=1 even though it reports true).
+SETTING_SWITCHES: dict[str, tuple[str, str, str]] = {
+    "stain_led": ("stain_LED_light", "Stain LED", "mdi:led-on"),
+    "stain_uv": ("stain_UV_light", "Stain UV", "mdi:lightbulb-fluorescent-tube"),
+    "under_glow": ("under_glow_lights", "Under glow lights", "mdi:lightbulb-night"),
+    "button_sounds": ("button_sounds", "Button sounds", "mdi:volume-high"),
+    "recharge_resume": ("Recharge_Resume", "Recharge and resume", "mdi:battery-sync"),
+    "evacuate_resume": ("Evacuate_Resume", "Evacuate and resume", "mdi:delete-restore"),
+}
+
+# Settings whose encoding isn't confirmed yet: exposed raw as an attribute
+# so changes made in the app can be matched to values before adding controls.
+# (Save Power Level -> PMLocked?, Pad wash frequency, Pad dry duration, DND)
+RAW_SETTINGS = ("PMLocked", "pad_wash_frequency", "PadDryDuration", "pad_dry",
+                "DoNotDisturb", "DND_Time_Setting", "dnd_info")
+
 # DockErrorCode meanings (base station faults). Undocumented as well; unknown
 # codes are shown as "Code <n>".
 DOCK_ERROR_CODES: dict[int, str] = {}

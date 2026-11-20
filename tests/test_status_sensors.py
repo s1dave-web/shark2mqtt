@@ -190,3 +190,58 @@ def test_stain_settings_are_exposed_for_identifying_uv_stain_detect():
     assert v.stain_settings == {"stain_sensitivity": 5, "stain_UV_light": 1, "stain_vac_passes": 3}
     assert v.to_attributes_payload()["stain_settings"]["stain_sensitivity"] == 5
     assert vacuum().stain_settings is None
+
+
+SETTINGS = dict(stain_LED_light=1, stain_UV_light=0, under_glow_lights=1, button_sounds=1,
+                Recharge_Resume=True, Evacuate_Resume=False, PMLocked=False, pad_wash_frequency=0)
+
+
+def test_settings_read_as_on_off_and_raw_settings_are_kept():
+    v = vacuum(**SETTINGS)
+    assert v.settings == {"stain_led": "ON", "stain_uv": "OFF", "under_glow": "ON", "button_sounds": "ON",
+                          "recharge_resume": "ON", "evacuate_resume": "OFF"}
+    assert v.raw_settings == {"PMLocked": False, "pad_wash_frequency": 0}
+    assert vacuum().settings == {}
+
+
+@pytest.mark.asyncio
+async def test_setting_switches_published_only_for_reported_settings(mock_config):
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    await client.publish_discovery(vacuum(under_glow_lights=1, Recharge_Resume=True))
+    calls = {c.args[0]: c.args[1] for c in client._publish.call_args_list}
+    glow = calls["homeassistant/switch/shark2mqtt_DSN123_under_glow/config"]
+    assert glow["name"] == "Under glow lights" and glow["entity_category"] == "config"
+    assert glow["command_topic"] == "shark2mqtt/DSN123/setting/under_glow"
+    assert glow["value_template"] == "{{ value_json.settings.under_glow }}"
+    assert calls["homeassistant/switch/shark2mqtt_DSN123_recharge_resume/config"]["name"] == "Recharge and resume"
+    assert calls["homeassistant/switch/shark2mqtt_DSN123_stain_uv/config"] == ""  # not reported
+    assert calls["homeassistant/sensor/shark2mqtt_DSN123_recharge_resume/config"] == ""  # old sensor
+
+
+@pytest.mark.asyncio
+async def test_switch_state_holds_until_the_robot_catches_up(mock_config):
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    client._setting_overrides["DSN123"] = {"under_glow": "OFF"}
+    await client.publish_state(vacuum(under_glow_lights=1))   # robot still says on
+    attrs = next(c.args[1] for c in client._publish.call_args_list if c.args[0].endswith("/attributes"))
+    assert attrs["settings"]["under_glow"] == "OFF"
+    client._publish.reset_mock()
+    await client.publish_state(vacuum(under_glow_lights=0))   # caught up
+    assert client._setting_overrides["DSN123"] == {}
+
+
+@pytest.mark.asyncio
+async def test_router_writes_settings_like_the_app():
+    from unittest.mock import MagicMock
+
+    from src.main import CommandRouter
+
+    skegox, ayla = AsyncMock(), AsyncMock()
+    devices = {"SND1": MagicMock(api_backend="skegox"), "DSN2": MagicMock(api_backend="ayla")}
+    router = CommandRouter(skegox, ayla, devices)
+    await router.set_setting("SND1", "under_glow_lights", 0)
+    skegox.set_desired_property.assert_awaited_once_with("SND1", "under_glow_lights", 0)
+    await router.set_setting("DSN2", "button_sounds", 1)
+    ayla.set_device_property.assert_awaited_once_with("DSN2", "SET_button_sounds", 1)
