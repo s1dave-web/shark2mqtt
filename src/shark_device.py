@@ -205,6 +205,14 @@ class SharkVacuum:
         return self._properties.get(name, default)
 
     @property
+    def default_floor(self) -> int:
+        """0-based index of the robot's current floor (Default_Floor), 0 if unknown."""
+        try:
+            return max(0, int(self._properties.get("GET_Default_Floor") or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    @property
     def live_location(self) -> Any:
         """Raw telemetry LiveLocation ({x_coord, y_coord, theta} in metres), if any."""
         return self._properties.get("GET_LiveLocation")

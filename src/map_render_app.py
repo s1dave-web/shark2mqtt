@@ -18,6 +18,13 @@ the frame the live position (telemetry ``LiveLocation``) is reported in:
   are only used as a fallback, with the transform fitted per file by matching
   each room against its metric outline.
 
+Carpet comes from a separate file, ``Persistent_Floor_<n>``: its field 20.4
+is a grid (same header layout) where non-zero cells are carpet the robot has
+detected under it (Map_Review_Status "...CarpetDetect"). The raw layer is
+streaky - one stripe per pass - so it is closed into solid areas before
+drawing. As in the app, carpet is shown dotted while the robot is cleaning
+(it vacuums carpet first, then vacuums and mops hard floor).
+
 Pure standard library, like ``map_render``.
 """
 
@@ -42,9 +49,9 @@ ROBOT_R_M = 0.19       # ~34 cm robot, drawn a touch larger to read well
 BG = "#fafafc"
 HALO = "#d9d9de"
 ROOM_FILL = "#ddccf7"
-ROOM_IDLE = "#f1f0f5"   # rooms not yet cleaned, while a clean is running
-SWATH_M = 0.34          # cleaned width per pass
+ROOM_IDLE = "#f1f0f5"   # hard floor, while a clean is running
 DOT = "#8a3cf2"
+CARPET_CLOSE = 3        # cells: join carpet stripes into solid areas
 ROOM_LINE = "#7a1ff0"
 FURN = (200, 200, 205, 255)
 FURN_SHADOW = (150, 150, 158, 255)
@@ -214,6 +221,58 @@ def _fit_cells_to_metres(rooms, edges, res):
     return fx[0], fx[1], fy[0], fy[1]
 
 
+def _morph(mask: list[list[bool]], r: int, grow: bool) -> list[list[bool]]:
+    """Square dilation (grow) or erosion of a boolean grid, separable."""
+    h, w = len(mask), len(mask[0])
+    pick = any if grow else all
+
+    def run(rows):
+        out = []
+        for row in rows:
+            n = len(row)
+            out.append([pick(row[max(0, i - r):min(n, i + r + 1)]) for i in range(n)])
+        return out
+
+    rows = run(mask)
+    cols = run([[rows[y][x] for y in range(h)] for x in range(w)])
+    return [[cols[x][y] for x in range(w)] for y in range(h)]
+
+
+def _fill_holes(mask: list[list[bool]]) -> list[list[bool]]:
+    """Fill gaps fully enclosed by carpet (under tables and sofas the robot
+    can't reach, so it never feels the carpet there)."""
+    h, w = len(mask), len(mask[0])
+    outside = [[False] * w for _ in range(h)]
+    stack = [(x, y) for x in range(w) for y in (0, h - 1)] + [(x, y) for y in range(h) for x in (0, w - 1)]
+    while stack:
+        x, y = stack.pop()
+        if 0 <= x < w and 0 <= y < h and not mask[y][x] and not outside[y][x]:
+            outside[y][x] = True
+            stack += ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1))
+    return [[mask[y][x] or not outside[y][x] for x in range(w)] for y in range(h)]
+
+
+def parse_carpet(body: bytes) -> dict[str, Any] | None:
+    """Carpet areas from a Persistent_Floor file, or None if it has none.
+
+    Returns the grid header plus ``mask``: rows (row 0 = lowest y) of booleans.
+    """
+    try:
+        layer = _all_fields(_all_fields(_all_fields(body)[20][0])[4][0])
+        origin = _all_fields(layer[2][0])
+        res, ox, oy = float(layer[1][0]), float(origin[1][0]), float(origin[2][0])
+        w, h, cells = int(layer[3][0]), int(layer[4][0]), layer[6][0]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    if w <= 0 or h <= 0 or len(cells) != w * h or res <= 0:
+        return None
+    raw = [[cells[y * w + x] > 0 for x in range(w)] for y in range(h)]
+    if not any(any(row) for row in raw):
+        return None
+    closed = _morph(_morph(raw, CARPET_CLOSE, True), CARPET_CLOSE, False)
+    return {"res": res, "ox": ox, "oy": oy, "w": w, "h": h, "mask": _fill_holes(closed)}
+
+
 # --- drawing -------------------------------------------------------------------
 
 def _png(w: int, h: int, rgba_rows: list[bytes]) -> bytes:
@@ -263,15 +322,14 @@ def _furniture_png(m: dict[str, Any], colour: tuple[int, int, int, int]) -> byte
 
 
 def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | None = None,
-                   docked: bool = False,
-                   trail: list[tuple[float, float]] | None = None) -> str | None:
+                   docked: bool = False, cleaning: bool | None = None,
+                   carpet: dict[str, Any] | None = None) -> str | None:
     """SVG floor plan in the app's style.
 
     ``robot`` is the live pose (x, y, heading) in metres. When ``docked`` (or
-    no pose is known) the robot is drawn on its dock. ``trail`` is the list of
-    positions seen during the current clean; it is drawn as cleaned floor
-    (dotted, clipped to the rooms) and the rest of each room is drawn pale,
-    as the app does mid-clean.
+    no pose is known) the robot is drawn on its dock. While ``cleaning``
+    (default: not docked and a live pose is known) hard floor is drawn pale
+    and ``carpet`` (from :func:`parse_carpet`) dotted, as the app does.
     """
     try:
         m = parse_map(mard)
@@ -315,30 +373,13 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
     for r in m["rooms"]:
         out.append(f'<polygon points="{poly(r["pts"])}" fill="{HALO}" stroke="{HALO}" '
                    f'stroke-width="{halo_px:.0f}" stroke-linejoin="round"/>')
-    cleaning = bool(trail) and not docked
+    if cleaning is None:
+        cleaning = not docked and robot is not None
     base = ROOM_IDLE if cleaning else ROOM_FILL
     for r in m["rooms"]:
         out.append(f'<polygon points="{poly(r["pts"])}" fill="{base}"/>')
-    if cleaning:
-        dot = 0.09 * k
-        clip = "".join(f'<polygon points="{poly(r["pts"])}"/>' for r in m["rooms"])
-        out.append(
-            f'<defs><clipPath id="rooms">{clip}</clipPath>'
-            f'<pattern id="dots" width="{dot:.1f}" height="{dot:.1f}" patternUnits="userSpaceOnUse">'
-            f'<circle cx="{dot / 2:.1f}" cy="{dot / 2:.1f}" r="{dot * 0.16:.1f}" fill="{DOT}"/>'
-            f'</pattern></defs>')
-        path = " ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in trail)
-        if len(trail) == 1:
-            x0, y0 = trail[0]
-            for paint in (ROOM_FILL, "url(#dots)"):
-                out.append(f'<circle cx="{X(x0):.1f}" cy="{Y(y0):.1f}" r="{SWATH_M * k / 2:.1f}" '
-                           f'fill="{paint}" clip-path="url(#rooms)"/>')
-        else:
-            # solid lavender first, then the dots on top (no tile seams)
-            for paint in (ROOM_FILL, "url(#dots)"):
-                out.append(f'<polyline points="{path}" fill="none" stroke="{paint}" '
-                           f'stroke-width="{SWATH_M * k:.1f}" stroke-linecap="round" '
-                           f'stroke-linejoin="round" clip-path="url(#rooms)"/>')
+    if cleaning and carpet:
+        out.append(_carpet_svg(carpet, m["rooms"], k, X, Y, poly))
 
     # furniture: one PNG with the grid, stretched over the grid's footprint
     gx, gy = X(m["ox"]), Y(m["oy"] + m["h"] * m["res"])
@@ -363,7 +404,7 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
                    f'height="{rr * 2.1:.1f}" rx="{rr * 0.2:.1f}" fill="{ROBOT}" '
                    f'transform="rotate({deg:.1f} {bx:.1f} {by:.1f})"/>')
     if pose:
-        out.append(_robot_svg(X(pose[0]), Y(pose[1]), pose[2], rr, beam=cleaning or (robot is not None)))
+        out.append(_robot_svg(X(pose[0]), Y(pose[1]), pose[2], rr, beam=bool(cleaning)))
 
     # pill labels, centred on each room's bounding box
     fs = 22
@@ -380,6 +421,46 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
 
     out.append("</svg>")
     return "\n".join(out)
+
+
+CARPET_PX = 6            # PNG pixels per carpet cell
+DOT_EVERY = 7            # px between dots (~7 cm at 6 cm cells)
+
+
+def _carpet_png(carpet: dict[str, Any]) -> str:
+    """Dotted lavender carpet as a base64 PNG (cached on the carpet dict)."""
+    if "png" in carpet:
+        return carpet["png"]
+    w, h, s = carpet["w"], carpet["h"], CARPET_PX
+    fill = bytes(int(ROOM_FILL[i:i + 2], 16) for i in (1, 3, 5)) + b"\xff"
+    dot = bytes(int(DOT[i:i + 2], 16) for i in (1, 3, 5)) + b"\xff"
+    clear = b"\x00\x00\x00\x00"
+    rows = []
+    for py in range(h * s):
+        cells = carpet["mask"][h - 1 - py // s]  # PNG top row = highest y
+        on_dot_row = (py % DOT_EVERY) in (2, 3)
+        row = bytearray()
+        for px in range(w * s):
+            if not cells[px // s]:
+                row += clear
+            elif on_dot_row and (px % DOT_EVERY) in (2, 3):
+                row += dot
+            else:
+                row += fill
+        rows.append(bytes(row))
+    carpet["png"] = base64.b64encode(_png(w * s, h * s, rows)).decode()
+    return carpet["png"]
+
+
+def _carpet_svg(carpet, rooms, k, X, Y, poly) -> str:
+    """Dotted carpet areas, clipped to the rooms."""
+    w, h, res = carpet["w"], carpet["h"], carpet["res"]
+    gx, gy = X(carpet["ox"]), Y(carpet["oy"] + h * res)
+    clip = "".join(f'<polygon points="{poly(r["pts"])}"/>' for r in rooms)
+    return (f'<defs><clipPath id="rooms">{clip}</clipPath></defs>'
+            f'<image href="data:image/png;base64,{_carpet_png(carpet)}" x="{gx:.1f}" y="{gy:.1f}" '
+            f'width="{w * res * k:.1f}" height="{h * res * k:.1f}" preserveAspectRatio="none" '
+            f'clip-path="url(#rooms)"/>')
 
 
 def _robot_svg(px: float, py: float, heading: float, rr: float, beam: bool) -> str:

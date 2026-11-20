@@ -14,10 +14,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from src.ayla_api import parse_mard
-from src.main import _publish_floor_plan
+from src.main import _fetch_carpet, _publish_floor_plan
 from src.map_render_app import (
     _fit_cells_to_metres,
     live_pose,
+    parse_carpet,
     parse_map,
     render_app_svg,
 )
@@ -178,27 +179,58 @@ async def test_app_style_falls_back_to_classic_for_unknown_data():
     assert ">Den<" in mqtt.publish_map.await_args.args[1]
 
 
-def test_trail_draws_cleaned_floor_and_pale_rooms():
-    mard = make_map()
-    idle = render_app_svg(mard, robot=(-0.5, -0.5, 0.0))
-    busy = render_app_svg(mard, robot=(-0.5, -0.5, 0.0), trail=[(-1.0, -1.5), (-0.5, -0.5)])
-    assert 'id="dots"' not in idle and "#f1f0f5" not in idle
-    assert 'id="dots"' in busy and "#f1f0f5" in busy and 'clip-path="url(#rooms)"' in busy
-    assert 'id="beam"' in busy  # sensor beam while moving
-    assert 'id="beam"' not in render_app_svg(mard, docked=True)
+
+def make_persistent(stripes: bool = True) -> bytes:
+    """Persistent_Floor with a carpet layer (field 20.4): the Lounge carpeted in
+    stripes (as the robot senses it) with a hole under a 'table'."""
+    cells = bytearray(W * H)
+    if stripes:
+        for r in range(8, 22, 2):          # every other row, like passes
+            for c in range(6, 24):
+                cells[r * W + c] = 20
+        for r in range(13, 16):            # undetected under the table
+            for c in range(13, 17):
+                cells[r * W + c] = 0
+    layer = (_field(1, RES) + _field(2, _pt(OX, OY)) + _field(3, W) + _field(4, H) + _field(6, bytes(cells)))
+    return _field(1, 12) + _field(20, _field(4, layer))
+
+
+def test_carpet_stripes_are_joined_and_holes_filled():
+    c = parse_carpet(make_persistent())
+    mask = c["mask"]
+    assert mask[9][10] and mask[14][14]       # between stripes, and under the table
+    assert not mask[9][30] and not mask[2][2]  # hard floor stays clear
+    assert parse_carpet(make_persistent(stripes=False)) is None
+    assert parse_carpet(b"not a protobuf") is None
+
+
+def test_carpet_is_dotted_only_while_cleaning():
+    mard, carpet = make_map(), parse_carpet(make_persistent())
+    busy = render_app_svg(mard, robot=(-0.5, -0.5, 0.0), carpet=carpet)
+    idle = render_app_svg(mard, docked=True, carpet=carpet)
+    assert "#f1f0f5" in busy and busy.count("data:image/png") == 3  # furniture x2 + carpet
+    assert 'id="beam"' in busy
+    assert "#f1f0f5" not in idle and idle.count("data:image/png") == 2
+    assert 'id="beam"' not in idle
 
 
 @pytest.mark.asyncio
-async def test_trail_builds_while_cleaning_and_resets_on_dock():
-    mqtt, rendered, trails = AsyncMock(), {}, {}
-    mard = parse_mard(json.dumps(make_map()).encode(), "Shark", "SND1", source="test")
+async def test_fetch_carpet_uses_the_current_floor_and_never_raises():
+    api = AsyncMock()
+    api.fetch_property_file.return_value = make_persistent()
     dev = _device()
-    for x in (-1.0, -0.98, -0.5, 0.0):  # the 2 cm step is ignored
-        dev.live_location = {"x_coord": x, "y_coord": -1.0, "theta": 0}
-        await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, trails)
-    assert trails["SND1"] == [(-1.0, -1.0), (-0.5, -1.0), (0.0, -1.0)]
-    assert 'id="dots"' in mqtt.publish_map.await_args.args[1]
-    dev.ha_state = "docked"
-    await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, trails)
-    assert "SND1" not in trails
-    assert 'id="dots"' not in mqtt.publish_map.await_args.args[1]
+    dev.default_floor = 1
+    assert (await _fetch_carpet(api, dev))["w"] == W
+    api.fetch_property_file.assert_awaited_with("SND1", "Persistent_Floor_2")
+    api.fetch_property_file.side_effect = RuntimeError("boom")
+    assert await _fetch_carpet(api, dev) is None
+
+
+@pytest.mark.asyncio
+async def test_new_carpet_map_triggers_a_redraw():
+    mqtt, rendered = AsyncMock(), {}
+    mard = parse_mard(json.dumps(make_map()).encode(), "Shark", "SND1", source="test")
+    dev = _device(live={"x_coord": -1.0, "y_coord": -1.0, "theta": 0})
+    await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, None)
+    await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, parse_carpet(make_persistent()))
+    assert mqtt.publish_map.await_count == 2
