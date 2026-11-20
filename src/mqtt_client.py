@@ -405,8 +405,8 @@ class MqttClient:
             retain=True,
         )
 
-        # Warning text sensor: the warning code in words, so an unexplained
-        # "Problem" on the Warning alert at least says which warning it is
+        # Warning text sensor: the warning code in words ("No warning",
+        # a known meaning, or "Code N")
         await self._publish(
             f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_warning_text/config",
             {
@@ -445,26 +445,9 @@ class MqttClient:
             retain=True,
         )
 
-        # Warning binary sensor (separate channel from Error_Code)
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_warning/config",
-            {
-                "name": "Warning alert",
-                "unique_id": f"{uid}_warning",
-                "object_id": f"{slug}_warning",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.warning_code != 0 }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "problem",
-                "entity_category": "diagnostic",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
-                "device": device.device_info,
-            },
-            retain=True,
-        )
+        # The Warning text sensor (below) carries the same information as the
+        # old OK/Problem "Warning alert" binary sensor; retract that one.
+        await self._publish(f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_warning/config", "", retain=True)
 
         # Dock error in words ("No dock error" / "Code N"), like Warning. It replaces
         # the bare-number "Dock Error Code" sensor (..._dock_error), whose
