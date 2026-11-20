@@ -34,6 +34,7 @@ from .const import (
     PROP_GET_TOTAL_STATISTICS,
     PROP_GET_WATER_TANK_EMPTY,
     PROP_GET_WATER_TANK_INSTALLED,
+    DOCK_ERROR_CODES,
     WARNING_CODES,
     PROP_GET_RECOMMEND_RANDR,
     PROP_GET_REPLACE_BATTERY,
@@ -463,6 +464,14 @@ class SharkVacuum:
         return self._get_int_prop(PROP_GET_DOCK_ERROR_CODE)
 
     @property
+    def dock_error_text(self) -> str:
+        """The base station's error in words: "None", a known meaning, or "Code <n>"."""
+        code = self.dock_error_code
+        if not code:
+            return "None"
+        return DOCK_ERROR_CODES.get(code, f"Code {code}")
+
+    @property
     def dock_knob_status(self) -> int:
         return self._get_int_prop(PROP_GET_DOCK_KNOB_STATUS)
 
@@ -637,6 +646,7 @@ class SharkVacuum:
             "evacuate_state": self.evacuate_state,
             "evacuate_resume_status": self.evacuate_resume_status,
             "dock_error_code": self.dock_error_code,
+            "dock_error_text": self.dock_error_text,
             "dock_knob_status": self.dock_knob_status,
             "warning_code": self.warning_code,
             "warning_text": self.warning_text,

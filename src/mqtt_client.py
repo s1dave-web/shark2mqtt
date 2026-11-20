@@ -20,6 +20,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Wet/dry models' Clean Mode options -> AreasToClean cleantype
+WET_DRY_CLEAN_TYPES = {"Vacuum & Mop": "deep", "Vacuum only": "dry", "Mop only": "wet"}
+LEGACY_CLEAN_MODES = {"Dry": "Vacuum only", "Wet": "Mop only"}
+
 # Sensors announced only when the robot reports their data
 READABLE_SENSOR_KEYS = (
     "battery_health", "recharge_resume_suggested", "recharge_resume", "mop_pad",
@@ -39,7 +43,7 @@ class MqttClient:
         self._prefix = config.mqtt_prefix
         self._client: aiomqtt.Client | None = None
         # device_id -> clean mode: "Normal"/"Matrix" for dry-only models,
-        # "Wet"/"Dry" for wet/dry-capable models (CleaningParameters present)
+        # "Vacuum & Mop"/"Vacuum only"/"Mop only" for wet/dry-capable models
         self._clean_modes: dict[str, str] = {}
         self._fan_speed_overrides: dict[str, str] = {}  # device_id -> user-set speed
         self._water_flow_overrides: dict[str, str] = {}  # device_id -> user-set flow level
@@ -419,15 +423,18 @@ class MqttClient:
             retain=True,
         )
 
-        # Dock error code sensor
+        # Dock error in words ("None" / "Code N"), like Warning. It replaces
+        # the bare-number "Dock Error Code" sensor (..._dock_error), whose
+        # config is retracted; the number stays in the vacuum's attributes.
+        await self._publish(f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_dock_error/config", "", retain=True)
         await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_dock_error/config",
+            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_dock_error_status/config",
             {
-                "name": "Dock Error Code",
-                "unique_id": f"{uid}_dock_error",
+                "name": "Dock error",
+                "unique_id": f"{uid}_dock_error_status",
                 "object_id": f"{slug}_dock_error",
                 "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.dock_error_code }}",
+                "value_template": "{{ value_json.dock_error_text }}",
                 "entity_category": "diagnostic",
                 "icon": "mdi:home-alert-outline",
                 "availability_topic": f"{self._prefix}/{dsn}/available",
@@ -558,11 +565,11 @@ class MqttClient:
             # Clean mode select. Wet/dry-capable models (CleaningParameters
             # present) default to "Vacuum & Mop": the robot vacuums, then mops
             # hard floor only, leaving detected carpet dry (cleantype "deep",
-            # as the Shark app's own schedules use). "Dry" (vacuum only) and
-            # "Wet" (mop only) remain for one-stage runs. Other models use the
+            # as the Shark app's own schedules use). "Vacuum only" (dry) and
+            # "Mop only" (wet) remain for one-stage runs. Other models use the
             # legacy Normal vs Matrix single-stage modes.
             if device.has_wet_dry:
-                options = ["Vacuum & Mop", "Dry", "Wet"]
+                options = ["Vacuum & Mop", "Vacuum only", "Mop only"]
                 default_mode = "Vacuum & Mop"
             else:
                 options = ["Normal", "Matrix"]
@@ -613,6 +620,7 @@ class MqttClient:
 
             # Publish current clean mode state
             mode = self._clean_modes.get(dsn, default_mode)
+            mode = LEGACY_CLEAN_MODES.get(mode, mode) if device.has_wet_dry else mode
             if mode not in options:
                 mode = default_mode
             await self._publish(
@@ -749,8 +757,10 @@ class MqttClient:
                         command_handler, device_id, payload, devices,
                     )
                 elif topic.endswith("/clean_mode"):
-                    mode = payload.strip()
-                    valid_modes = ("Normal", "Matrix", "Wet", "Dry", "Vacuum & Mop")
+                    # "Dry"/"Wet" were the wet/dry option names before
+                    # "Vacuum only"/"Mop only"; still accept them
+                    mode = LEGACY_CLEAN_MODES.get(payload.strip(), payload.strip())
+                    valid_modes = ("Normal", "Matrix", *WET_DRY_CLEAN_TYPES)
                     if mode in valid_modes:
                         self._clean_modes[device_id] = mode
                         await self._publish(
@@ -788,10 +798,10 @@ class MqttClient:
         if wet_dry:
             # Wet/dry models: the select drives clean_type. "Vacuum & Mop"
             # (the default) is "deep": vacuum, then mop hard floor only.
-            mode = self._clean_modes.get(device_id)
-            if mode not in ("Vacuum & Mop", "Wet", "Dry"):
+            mode = LEGACY_CLEAN_MODES.get(self._clean_modes.get(device_id), self._clean_modes.get(device_id))
+            if mode not in WET_DRY_CLEAN_TYPES:
                 mode = "Vacuum & Mop"
-            clean_type = {"Vacuum & Mop": "deep", "Wet": "wet", "Dry": "dry"}[mode]
+            clean_type = WET_DRY_CLEAN_TYPES[mode]
             api_mode, clean_count = "UserRoom", 1
         else:
             mode = self._clean_modes.get(device_id, "Normal")

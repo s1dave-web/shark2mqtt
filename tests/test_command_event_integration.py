@@ -285,7 +285,7 @@ async def test_wet_dry_room_button_defaults_to_vacuum_and_mop():
 
 @pytest.mark.asyncio
 async def test_wet_dry_room_button_wet_mode():
-    """Wet mode select drives clean_type=wet on room cleans."""
+    """The old "Wet" option name still works and means "Mop only" (wet)."""
     dsn = "DSN123"
     device = _make_wet_dry_device(dsn)
     devices = {dsn: device}
@@ -306,15 +306,15 @@ async def test_wet_dry_room_button_wet_mode():
 
 
 @pytest.mark.asyncio
-async def test_wet_dry_room_button_dry_mode():
-    """Dry (vacuum only) is still available from the select."""
+async def test_wet_dry_room_button_vacuum_only_mode():
+    """"Vacuum only" runs a dry clean."""
     dsn = "DSN123"
     device = _make_wet_dry_device(dsn)
     devices = {dsn: device}
 
     handler = AsyncMock()
     messages = [
-        FakeMessage(f"shark2mqtt/{dsn}/clean_mode", "Dry"),
+        FakeMessage(f"shark2mqtt/{dsn}/clean_mode", "Vacuum only"),
         FakeMessage(f"shark2mqtt/{dsn}/clean_room", '{"room": "Kitchen"}'),
     ]
 
@@ -349,3 +349,21 @@ async def test_wet_dry_stale_matrix_mode_ignored():
     )
 
 
+
+
+@pytest.mark.asyncio
+async def test_wet_dry_room_button_mop_only_mode():
+    """"Mop only" runs a wet clean."""
+    dsn = "DSN123"
+    device = _make_wet_dry_device(dsn)
+    handler = AsyncMock()
+    messages = [
+        FakeMessage(f"shark2mqtt/{dsn}/clean_mode", "Mop only"),
+        FakeMessage(f"shark2mqtt/{dsn}/clean_room", '{"room": "Kitchen"}'),
+    ]
+    await _run_listener_with_messages(messages, {dsn: device}, handler=handler)
+    handler.clean_rooms.assert_awaited_once_with(
+        dsn, rooms=["Kitchen"], floor_id="FLOOR1",
+        clean_type="wet", clean_count=1, mode="UserRoom",
+        use_v3=False,
+    )

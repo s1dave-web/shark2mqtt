@@ -122,6 +122,10 @@ PROP_GET_WARNING_CODE = "GET_Warning_Code"
 # share the ERROR_CODES numbering; add codes here once confirmed on a robot.
 # Unknown codes are shown as "Code <n>".
 WARNING_CODES: dict[int, str] = {}
+
+# DockErrorCode meanings (base station faults). Undocumented as well; unknown
+# codes are shown as "Code <n>".
+DOCK_ERROR_CODES: dict[int, str] = {}
 PROP_GET_EVACUATING = "GET_Evacuating"
 PROP_GET_EVACUATE = "GET_evacuate"
 PROP_GET_EVACUATE_RESUME_STATUS = "GET_evacuate_resume_status"

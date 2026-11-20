@@ -426,7 +426,7 @@ class TestWetDryDiscovery:
         vac.rooms = ["Kitchen"]
         await client.publish_discovery(vac)
         config = self._clean_mode_config(client)
-        assert config["options"] == ["Vacuum & Mop", "Dry", "Wet"]
+        assert config["options"] == ["Vacuum & Mop", "Vacuum only", "Mop only"]
 
     @pytest.mark.asyncio
     async def test_wet_dry_device_gets_clean_all_areas_button(self, client):
