@@ -555,12 +555,6 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
                    f'width="{gw:.1f}" height="{gh:.1f}" preserveAspectRatio="none"/>')
     out.append(outline)
 
-    rr = ROBOT_R_M * k
-    if m["dock"]:
-        out.append(_dock_svg(X(m["dock"][0]), Y(m["dock"][1]), m["dock"][2], rr))
-    if pose:
-        out.append(_robot_svg(X(pose[0]), Y(pose[1]), pose[2], rr, beam=bool(cleaning)))
-
     # pill labels, centred on each room's bounding box
     fs = 22
     for r in m["rooms"]:
@@ -573,6 +567,13 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
                    f'width="{tw + fs * 1.4:.1f}" height="{ph:.1f}" rx="{ph / 2:.1f}" fill="{theme["label"]}"/>')
         out.append(f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle" dominant-baseline="central" '
                    f'font-size="{fs}" font-weight="700" fill="#ffffff">{escape(r["name"])}</text>')
+
+    # dock and robot last, so a room label never hides the robot
+    rr = ROBOT_R_M * k
+    if m["dock"]:
+        out.append(_dock_svg(X(m["dock"][0]), Y(m["dock"][1]), m["dock"][2], rr))
+    if pose:
+        out.append(_robot_svg(X(pose[0]), Y(pose[1]), pose[2], rr, beam=bool(cleaning)))
 
     out.append("</svg>")
     return "\n".join(out)

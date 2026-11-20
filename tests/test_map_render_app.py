@@ -330,3 +330,10 @@ async def test_camera_falls_back_to_image_without_cairosvg(camera_client, monkey
     topics = [c.args[0] for c in camera_client._publish.call_args_list]
     assert "homeassistant/image/shark2mqtt_DSN1_map/config" in topics
     assert "needs the cairosvg package" in caplog.text
+
+
+def test_robot_is_drawn_above_the_room_labels():
+    svg = render_app_svg(make_map(), robot=(-0.3, -0.85, 0.0))
+    last_label = svg.rindex(">Kitchen<")
+    robot = svg.rindex('<g transform="translate(')
+    assert robot > last_label
