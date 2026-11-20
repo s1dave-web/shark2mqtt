@@ -426,7 +426,7 @@ class TestWetDryDiscovery:
         vac.rooms = ["Kitchen"]
         await client.publish_discovery(vac)
         config = self._clean_mode_config(client)
-        assert config["options"] == ["Vacuum & Mop", "Vacuum only", "Mop only"]
+        assert config["options"] == ["Vacuum + Mop", "Vacuum", "Mop"]
 
     @pytest.mark.asyncio
     async def test_wet_dry_device_gets_clean_all_areas_button(self, client):
@@ -435,7 +435,7 @@ class TestWetDryDiscovery:
         await client.publish_discovery(vac)
         config = self._button_config(client)
         assert config["name"] == "Clean All Areas"
-        assert config["payload_press"] == "vacuum_and_mop"
+        assert config["command_topic"].endswith("/clean_all")
         assert config["object_id"].endswith("_clean_all_areas")
         assert self._button_config(client, "_deep") == ""  # old entity removed
 
@@ -448,7 +448,7 @@ class TestWetDryDiscovery:
             (c.args[0], c.args[1]) for c in client._publish.call_args_list
             if c.args[0].endswith("/clean_mode/state")
         ]
-        assert states and states[-1][1] == "Vacuum & Mop"
+        assert states and states[-1][1] == "Vacuum + Mop"
 
     @pytest.mark.asyncio
     async def test_dry_only_device_keeps_normal_matrix_select(self, client):
@@ -477,4 +477,4 @@ class TestWetDryDiscovery:
             (c.args[0], c.args[1]) for c in client._publish.call_args_list
             if c.args[0].endswith("/clean_mode/state")
         ]
-        assert states and states[-1][1] == "Vacuum & Mop"
+        assert states and states[-1][1] == "Vacuum + Mop"

@@ -20,9 +20,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Wet/dry models' Clean Mode options -> AreasToClean cleantype
-WET_DRY_CLEAN_TYPES = {"Vacuum & Mop": "deep", "Vacuum only": "dry", "Mop only": "wet"}
-LEGACY_CLEAN_MODES = {"Dry": "Vacuum only", "Wet": "Mop only"}
+# Wet/dry models' Clean Mode options (named as in the SharkClean app) ->
+# AreasToClean cleantype. Older option names are still accepted.
+WET_DRY_CLEAN_TYPES = {"Vacuum + Mop": "deep", "Vacuum": "dry", "Mop": "wet"}
+LEGACY_CLEAN_MODES = {
+    "Dry": "Vacuum", "Wet": "Mop",
+    "Vacuum only": "Vacuum", "Mop only": "Mop", "Vacuum & Mop": "Vacuum + Mop",
+}
+LEVELS = ["Eco", "Normal", "Max"]  # suction power / water flow, as in the app
 
 # Sensors announced only when the robot reports their data
 READABLE_SENSOR_KEYS = (
@@ -143,6 +148,22 @@ class MqttClient:
         self._map_sigs[dsn] = digest
         logger.debug("Published %s map for %s (%s), %d bytes", kind, device.product_name, dsn, size)
 
+    def _availability(self, dsn: str, mop_only: bool = False) -> dict[str, Any]:
+        """Availability config; ``mop_only`` entities are also unavailable
+        while the Clean Mode doesn't mop (the app hides those settings)."""
+        topics = [{"topic": f"{self._prefix}/{dsn}/available",
+                   "payload_available": "online", "payload_not_available": "offline"}]
+        if mop_only:
+            topics.append({"topic": f"{self._prefix}/{dsn}/mop_settings",
+                           "payload_available": "online", "payload_not_available": "offline"})
+        return {"availability": topics, "availability_mode": "all"}
+
+    async def _publish_clean_mode(self, dsn: str, mode: str) -> None:
+        """Clean Mode state, plus whether the mop-only settings apply."""
+        await self._publish(f"{self._prefix}/{dsn}/clean_mode/state", mode, retain=True)
+        mops = WET_DRY_CLEAN_TYPES.get(mode) in ("wet", "deep")
+        await self._publish(f"{self._prefix}/{dsn}/mop_settings", "online" if mops else "offline", retain=True)
+
     async def _publish_text_sensor(
         self, device: SharkVacuum, key: str, name: str, options: list[str], icon: str,
         enabled: bool = True, diagnostic: bool = False,
@@ -230,6 +251,24 @@ class MqttClient:
             retain=True,
         )
 
+        # Suction power level select (the vacuum's fan speed), as in the app
+        await self._publish(
+            f"{HA_DISCOVERY_PREFIX}/select/{uid}_suction/config",
+            {
+                "name": "Suction power level",
+                "unique_id": f"{uid}_suction",
+                "object_id": f"{slug}_suction_power_level",
+                "command_topic": f"{self._prefix}/{dsn}/set_fan_speed",
+                "state_topic": f"{self._prefix}/{dsn}/state",
+                "value_template": "{{ value_json.fan_speed | title }}",
+                "options": LEVELS,
+                "icon": "mdi:fan",
+                **self._availability(dsn),
+                "device": device.device_info,
+            },
+            retain=True,
+        )
+
         # Water flow level select — only for models that actually have a mop
         # tank. Publishing it unconditionally gave vac-only owners a control
         # that looked real but wrote a property their hardware ignores.
@@ -237,17 +276,16 @@ class MqttClient:
             await self._publish(
                 f"{HA_DISCOVERY_PREFIX}/select/{uid}_water_flow/config",
                 {
-                    "name": "Water Flow Level",
+                    "name": "Water flow level",
                     "unique_id": f"{uid}_water_flow",
                     "object_id": f"{slug}_water_flow",
                     "command_topic": f"{self._prefix}/{dsn}/set_water_flow",
                     "state_topic": f"{self._prefix}/{dsn}/attributes",
-                    "value_template": "{{ value_json.water_flow }}",
-                    "options": ["eco", "normal", "max"],
+                    "value_template": "{{ value_json.water_flow | title }}",
+                    "options": LEVELS,
                     "icon": "mdi:water-percent",
-                    "availability_topic": f"{self._prefix}/{dsn}/available",
-                    "payload_available": "online",
-                    "payload_not_available": "offline",
+                    # like the app, only offered when the clean mode mops
+                    **self._availability(dsn, mop_only=device.has_wet_dry),
                     "device": device.device_info,
                 },
                 retain=True,
@@ -563,14 +601,14 @@ class MqttClient:
                 )
 
             # Clean mode select. Wet/dry-capable models (CleaningParameters
-            # present) default to "Vacuum & Mop": the robot vacuums, then mops
-            # hard floor only, leaving detected carpet dry (cleantype "deep",
-            # as the Shark app's own schedules use). "Vacuum only" (dry) and
-            # "Mop only" (wet) remain for one-stage runs. Other models use the
-            # legacy Normal vs Matrix single-stage modes.
+            # present) get the app's modes: "Vacuum + Mop" (default; the robot
+            # vacuums, then mops hard floor only, leaving detected carpet dry;
+            # cleantype "deep", as the app's schedules use), "Vacuum" (dry)
+            # and "Mop" (wet). Other models use the legacy Normal vs Matrix
+            # single-stage modes.
             if device.has_wet_dry:
-                options = ["Vacuum & Mop", "Vacuum only", "Mop only"]
-                default_mode = "Vacuum & Mop"
+                options = list(WET_DRY_CLEAN_TYPES)
+                default_mode = "Vacuum + Mop"
             else:
                 options = ["Normal", "Matrix"]
                 default_mode = "Normal"
@@ -593,9 +631,9 @@ class MqttClient:
             )
 
             # "Clean All Areas" (wet/dry models only), named like the
-            # "Clean <room>" buttons: a whole-home clean with a dry pass on
-            # carpet, then a wet pass on hard floor (operating mode 8). It was
-            # published as "Deep" (..._deep) before; retract that config.
+            # "Clean <room>" buttons and, like them, following the Clean Mode
+            # (see _handle_clean_all). It was published as "Deep" (..._deep)
+            # before; retract that config.
             await self._publish(f"{HA_DISCOVERY_PREFIX}/button/{uid}_deep/config", "", retain=True)
             topic = f"{HA_DISCOVERY_PREFIX}/button/{uid}_clean_all_areas/config"
             if device.has_wet_dry:
@@ -605,8 +643,8 @@ class MqttClient:
                         "name": "Clean All Areas",
                         "unique_id": f"{uid}_clean_all_areas",
                         "object_id": f"{slug}_clean_all_areas",
-                        "command_topic": f"{self._prefix}/{dsn}/send_command",
-                        "payload_press": "vacuum_and_mop",
+                        "command_topic": f"{self._prefix}/{dsn}/clean_all",
+                        "payload_press": "clean_all",
                         "icon": "mdi:home",
                         "availability_topic": f"{self._prefix}/{dsn}/available",
                         "payload_available": "online",
@@ -623,9 +661,7 @@ class MqttClient:
             mode = LEGACY_CLEAN_MODES.get(mode, mode) if device.has_wet_dry else mode
             if mode not in options:
                 mode = default_mode
-            await self._publish(
-                f"{self._prefix}/{dsn}/clean_mode/state", mode, retain=True,
-            )
+            await self._publish_clean_mode(dsn, mode)
 
         # Remove stale room buttons that no longer exist
         prev_rooms = self._published_rooms.get(dsn, set())
@@ -717,6 +753,7 @@ class MqttClient:
         await self._client.subscribe(f"{self._prefix}/+/set_water_flow")
         await self._client.subscribe(f"{self._prefix}/+/send_command")
         await self._client.subscribe(f"{self._prefix}/+/clean_room")
+        await self._client.subscribe(f"{self._prefix}/+/clean_all")
         await self._client.subscribe(f"{self._prefix}/+/clean_mode")
 
         async for message in self._client.messages:
@@ -751,22 +788,21 @@ class MqttClient:
                     await self._handle_send_command(
                         command_handler, device_id, payload, devices,
                     )
+                elif topic.endswith("/clean_all"):
+                    logger.info("clean_all button pressed for %s", device_id)
+                    await self._handle_clean_all(command_handler, device_id, devices)
                 elif topic.endswith("/clean_room"):
                     logger.info("clean_room button pressed for %s", device_id)
                     await self._handle_clean_room(
                         command_handler, device_id, payload, devices,
                     )
                 elif topic.endswith("/clean_mode"):
-                    # "Dry"/"Wet" were the wet/dry option names before
-                    # "Vacuum only"/"Mop only"; still accept them
+                    # older wet/dry option names are still accepted
                     mode = LEGACY_CLEAN_MODES.get(payload.strip(), payload.strip())
                     valid_modes = ("Normal", "Matrix", *WET_DRY_CLEAN_TYPES)
                     if mode in valid_modes:
                         self._clean_modes[device_id] = mode
-                        await self._publish(
-                            f"{self._prefix}/{device_id}/clean_mode/state",
-                            mode, retain=True,
-                        )
+                        await self._publish_clean_mode(device_id, mode)
                         logger.info("Clean mode set to %s for %s", mode, device_id)
                     else:
                         logger.warning("Unknown clean mode: %s", mode)
@@ -774,6 +810,33 @@ class MqttClient:
                     command_event.set()
             except Exception:
                 logger.exception("Failed to handle command on %s", topic)
+
+    async def _handle_clean_all(self, handler: Any, device_id: str, devices: dict[str, Any]) -> None:
+        """Clean All Areas: the whole home in the current Clean Mode.
+
+        Vacuum + Mop uses operating mode 8 (what the app starts). Vacuum and
+        Mop send every room with cleantype dry / wet, the same way the room
+        buttons do.
+        """
+        stored = self._clean_modes.get(device_id)
+        mode = LEGACY_CLEAN_MODES.get(stored, stored)
+        if mode not in WET_DRY_CLEAN_TYPES:
+            mode = "Vacuum + Mop"
+        device = devices.get(device_id)
+        rooms = list(getattr(device, "rooms", None) or [])
+        floor_id = getattr(device, "floor_id", "") if device else ""
+        if mode == "Vacuum + Mop" or not rooms or not floor_id:
+            await handler.send_command(device_id, "vacuum_and_mop")
+            logger.info("Clean all areas started on %s (Vacuum + Mop)", device_id)
+            return
+        api_rooms = (device.to_robot_room_names(rooms)
+                     if hasattr(device, "to_robot_room_names") else rooms)
+        await handler.clean_rooms(
+            device_id, rooms=api_rooms, floor_id=floor_id,
+            clean_type=WET_DRY_CLEAN_TYPES[mode], clean_count=1, mode="UserRoom",
+            use_v3=getattr(device, "has_areas_v3", False),
+        )
+        logger.info("Clean all areas started on %s (%s: %s)", device_id, mode, api_rooms)
 
     async def _handle_clean_room(
         self, handler: Any, device_id: str, payload: str,
@@ -796,11 +859,11 @@ class MqttClient:
 
         wet_dry = bool(device and getattr(device, "has_wet_dry", False))
         if wet_dry:
-            # Wet/dry models: the select drives clean_type. "Vacuum & Mop"
+            # Wet/dry models: the select drives clean_type. "Vacuum + Mop"
             # (the default) is "deep": vacuum, then mop hard floor only.
             mode = LEGACY_CLEAN_MODES.get(self._clean_modes.get(device_id), self._clean_modes.get(device_id))
             if mode not in WET_DRY_CLEAN_TYPES:
-                mode = "Vacuum & Mop"
+                mode = "Vacuum + Mop"
             clean_type = WET_DRY_CLEAN_TYPES[mode]
             api_mode, clean_count = "UserRoom", 1
         else:

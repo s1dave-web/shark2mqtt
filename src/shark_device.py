@@ -616,6 +616,16 @@ class SharkVacuum:
             return None
 
     @property
+    def stain_settings(self) -> dict[str, Any] | None:
+        """Raw stain-detection settings, to identify the app's "UV Stain
+        Detect" toggle (stain_sensitivity changes with the clean settings the
+        app sends; stain_UV_light may be the UV lamp itself)."""
+        keys = ("stain_sensitivity", "stain_UV_light", "stain_LED_light",
+                "stain_vac_passes", "stain_mop_passes", "stain_mop_init_power")
+        found = {k: self._properties[f"GET_{k}"] for k in keys if f"GET_{k}" in self._properties}
+        return found or None
+
+    @property
     def schedule(self) -> dict[str, Any] | None:
         val = self._get_prop(PROP_GET_SCHEDULE)
         return val if isinstance(val, dict) and val else None
@@ -682,6 +692,8 @@ class SharkVacuum:
         if self.rooms:
             attrs["rooms"] = self.rooms
             attrs["floor_id"] = self.floor_id
+        if self.stain_settings:
+            attrs["stain_settings"] = self.stain_settings
         if self.schedule:
             attrs["schedule"] = self.schedule
         return attrs

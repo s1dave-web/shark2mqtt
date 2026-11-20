@@ -145,7 +145,7 @@ async def test_alert_and_button_names(mock_config):
     assert names["warning_text"] == "Warning"
     assert names["clean_all_areas"] == "Clean All Areas"
     deep = calls[next(k for k in calls if k.endswith("_clean_all_areas"))]
-    assert (deep["payload_press"], deep["icon"]) == ("vacuum_and_mop", "mdi:home")
+    assert (deep["payload_press"], deep["icon"]) == ("clean_all", "mdi:home")
 
 
 
@@ -163,3 +163,30 @@ async def test_dock_error_is_a_text_sensor_and_the_number_sensor_is_retracted(mo
     new = next(p for t, p in calls.items() if t.endswith("_dock_error_status/config"))
     assert new["name"] == "Dock error" and new["value_template"] == "{{ value_json.dock_error_text }}"
     assert next(p for t, p in calls.items() if t.endswith("_dock_error/config")) == ""
+
+
+@pytest.mark.asyncio
+async def test_suction_and_water_flow_selects_match_the_app(mock_config):
+    from tests.test_shark_device import make_wet_dry_vacuum
+
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    await client.publish_discovery(make_wet_dry_vacuum())
+    calls = {c.args[0]: c.args[1] for c in client._publish.call_args_list}
+    suction = next(p for t, p in calls.items() if t.endswith("_suction/config"))
+    flow = next(p for t, p in calls.items() if t.endswith("_water_flow/config"))
+    for cfg in (suction, flow):
+        assert cfg["options"] == ["Eco", "Normal", "Max"]
+        assert cfg["value_template"].endswith("| title }}")
+    assert suction["command_topic"].endswith("/set_fan_speed")
+    # water flow is hidden (unavailable) unless the clean mode mops
+    assert [a["topic"].rsplit("/", 1)[-1] for a in flow["availability"]] == ["available", "mop_settings"]
+    assert flow["availability_mode"] == "all"
+    assert [a["topic"].rsplit("/", 1)[-1] for a in suction["availability"]] == ["available"]
+
+
+def test_stain_settings_are_exposed_for_identifying_uv_stain_detect():
+    v = vacuum(stain_sensitivity=5, stain_UV_light=1, stain_vac_passes=3)
+    assert v.stain_settings == {"stain_sensitivity": 5, "stain_UV_light": 1, "stain_vac_passes": 3}
+    assert v.to_attributes_payload()["stain_settings"]["stain_sensitivity"] == 5
+    assert vacuum().stain_settings is None
