@@ -270,3 +270,24 @@ async def test_switching_to_mop_redraws_in_mop_colours():
     await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, None)
     assert mqtt.publish_map.await_count == 2
     assert 'fill="#0f86b0"' in mqtt.publish_map.await_args.args[1]
+
+
+def test_position_log_reports_changes_and_hold_times(caplog):
+    from src.main import PositionLog
+
+    caplog.set_level("INFO")
+    log, dev = PositionLog(), _device()
+    dev.live_location_switch = 0
+    for t, x in ((0.0, 1.0), (5.0, 1.0), (10.0, 1.5)):
+        dev.live_location = {"x_coord": x, "y_coord": 0, "theta": 0}
+        log.log(dev, t)
+    dev.live_location_switch = 1
+    log.log(dev, 15.0)
+    dev.ha_state = "docked"
+    log.log(dev, 20.0)
+    text = caplog.text
+    assert "started, live_location_switch=0" in text
+    assert "same for 5.0s" in text
+    assert "moved 0.50 m after 10.0s" in text
+    assert "live_location_switch 0 -> 1" in text
+    assert text.rstrip().endswith("docked")

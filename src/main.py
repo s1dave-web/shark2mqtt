@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import json
 import logging
+import math
+import time
 import signal
 
 from typing import Any
@@ -129,6 +131,48 @@ async def _fetch_carpet(api: SkegoxApi, device: SharkVacuum) -> dict[str, Any] |
     return carpet
 
 
+class PositionLog:
+    """Logs each poll's live position to measure the cloud's update rate.
+
+    One INFO line per poll while the robot is away from the dock: the pose,
+    whether it changed since the last poll, how long the previous pose was
+    held, and the live_location_switch value (logged again when it changes).
+    """
+
+    def __init__(self) -> None:
+        self._last: dict[str, tuple[Any, float, Any]] = {}  # dsn -> (raw, since, switch)
+
+    def log(self, device: SharkVacuum, now: float) -> None:
+        raw, switch = device.live_location, device.live_location_switch
+        if device.ha_state == "docked":
+            if device.dsn in self._last:
+                logger.info("Position log [%s]: docked", device.product_name)
+                del self._last[device.dsn]
+            return
+        pose = live_pose(raw)
+        prev = self._last.get(device.dsn)
+        if prev is None:
+            logger.info("Position log [%s]: started, live_location_switch=%s",
+                        device.product_name, switch)
+        elif prev[2] != switch:
+            logger.info("Position log [%s]: live_location_switch %s -> %s",
+                        device.product_name, prev[2], switch)
+        where = f"x={pose[0]:.2f} y={pose[1]:.2f} heading={pose[2]:.2f}" if pose else f"none ({raw!r})"
+        if prev is None or prev[0] != raw:
+            moved = ""
+            if prev is not None:
+                old = live_pose(prev[0])
+                if old and pose:
+                    moved = f", moved {math.dist(old[:2], pose[:2]):.2f} m"
+                moved += f" after {now - prev[1]:.1f}s"
+            logger.info("Position log [%s]: NEW %s (phase=%s%s)", device.product_name, where,
+                        cleaning_phase(device.cleaning_parameters), moved)
+            self._last[device.dsn] = (raw, now, switch)
+        else:
+            logger.info("Position log [%s]: same for %.1fs", device.product_name, now - prev[1])
+            self._last[device.dsn] = (prev[0], prev[1], switch)
+
+
 async def _publish_floor_plan(
     mqtt: MqttClient,
     config: Settings,
@@ -245,6 +289,7 @@ async def poll_loop(
     # time the robot docks, as a clean can refine carpet detection.
     map_carpets: dict[str, dict[str, Any] | None] = {}
     was_docked: dict[str, bool] = {}
+    position_log = PositionLog() if config.map_log_position else None
 
     while True:
         any_active = False
@@ -326,6 +371,8 @@ async def poll_loop(
                 )
                 await mqtt.publish_state(device, prev_error=prev_errors)
                 prev_errors[device.dsn] = device.error_code
+                if position_log:
+                    position_log.log(device, time.monotonic())
                 if device.ha_state != "docked":
                     any_active = True
 

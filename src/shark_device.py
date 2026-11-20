@@ -218,6 +218,11 @@ class SharkVacuum:
         return self._properties.get("GET_CleaningParameters")
 
     @property
+    def live_location_switch(self) -> Any:
+        """Raw live_location_switch (the app turns live tracking on), if any."""
+        return self._properties.get("GET_live_location_switch")
+
+    @property
     def live_location(self) -> Any:
         """Raw telemetry LiveLocation ({x_coord, y_coord, theta} in metres), if any."""
         return self._properties.get("GET_LiveLocation")

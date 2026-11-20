@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     # "classic" (room outlines, optional scan) or "app" (SharkClean-style,
     # with the dock and the robot's live position while it cleans)
     map_style: str = Field(default="classic", pattern=r"^(classic|app)$")
+    # Log the robot's live position on every poll while it is away from the
+    # dock, to measure how often the cloud updates it.
+    map_log_position: bool = False
 
     # Also publish Ayla-only robots on accounts where skegox has others
     # (half-migrated accounts, issue #46). Off by default.
