@@ -140,7 +140,7 @@ async def test_alert_and_button_names(mock_config):
     await client.publish_discovery(dev)
     calls = {c.args[0].rsplit("/", 2)[-2]: c.args[1] for c in client._publish.call_args_list}
     names = {k.split("_", 2)[-1]: v["name"] for k, v in calls.items() if isinstance(v, dict) and "name" in v}
-    assert names["error"] == "Error alert"
+    assert calls[next(k for k in calls if k.endswith("_error"))] == ""  # alert retracted
     assert calls[next(k for k in calls if k.endswith("_warning"))] == ""  # alert retracted
     assert names["warning_text"] == "Warning"
     assert names["clean_all_areas"] == "Clean All Areas"

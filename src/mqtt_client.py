@@ -366,25 +366,9 @@ class MqttClient:
             retain=True,
         )
 
-        # Error binary sensor (ON when error_code != 0)
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_error/config",
-            {
-                "name": "Error alert",
-                "unique_id": f"{uid}_error",
-                "object_id": f"{slug}_error",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.error_code != 0 }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "problem",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
-                "device": device.device_info,
-            },
-            retain=True,
-        )
+        # Error Status (text) and the error device trigger cover what the old
+        # OK/Problem "Error alert" binary sensor did; retract that one.
+        await self._publish(f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_error/config", "", retain=True)
 
         # Error text sensor (shows error description)
         await self._publish(
