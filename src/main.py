@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import signal
 
@@ -15,6 +16,7 @@ from .ayla_api import AylaApi, MardData, debug_dump_mard_structure, parse_mard
 from .config import Settings
 from .exc import SharkAuthError
 from .map_render import render_map_svg
+from .map_render_app import live_pose, render_app_svg
 from .mqtt_client import MqttClient
 from .shark_auth import SharkAuth
 from .shark_device import SharkVacuum
@@ -116,7 +118,7 @@ async def _publish_floor_plan(
     config: Settings,
     device: SharkVacuum,
     mard: MardData | None,
-    rendered: dict[str, bytes],
+    rendered: dict[str, Any],
 ) -> None:
     """Render the device's MARD as a floor plan and publish it, once per file.
 
@@ -125,11 +127,28 @@ async def _publish_floor_plan(
     """
     if not config.map_image or mard is None or not isinstance(mard.raw, bytes):
         return
-    if rendered.get(device.dsn) is mard.raw:
+    robot = None
+    docked = device.ha_state == "docked"
+    if config.map_style == "app" and not docked:
+        robot = live_pose(device.live_location)
+    # Redraw when the file changes or (app style) the robot moves ~10 cm
+    # or turns ~6 degrees.
+    key: Any = mard.raw
+    if config.map_style == "app":
+        key = (id(mard.raw), docked, tuple(round(v, 1) for v in robot) if robot else None)
+        if rendered.get(device.dsn) == key:
+            return
+    elif rendered.get(device.dsn) is mard.raw:
         return  # this exact file was already rendered this session
-    rendered[device.dsn] = mard.raw
+    rendered[device.dsn] = key
     try:
-        svg = render_map_svg(mard.raw, show_scan=config.map_show_scan)
+        if config.map_style == "app":
+            mard_dict = json.loads(mard.raw.decode("utf-8"))
+            svg = render_app_svg(mard_dict, robot=robot, docked=docked)
+            if svg is None:  # unrecognised map data: fall back to the classic plan
+                svg = render_map_svg(mard.raw, show_scan=config.map_show_scan)
+        else:
+            svg = render_map_svg(mard.raw, show_scan=config.map_show_scan)
         if svg:
             await mqtt.publish_map(device, svg)
         else:
@@ -201,7 +220,7 @@ async def poll_loop(
     # every cycle would waste API calls and S3 presigned URLs.
     skegox_mard_cache: dict[str, MardData] = {}
     # MARD file last rendered per device, so the plan is drawn once per file.
-    rendered_maps: dict[str, bytes] = {}
+    rendered_maps: dict[str, Any] = {}
 
     while True:
         any_active = False

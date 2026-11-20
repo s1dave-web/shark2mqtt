@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     # Floor plan image entity (rendered from the robot's MARD room file)
     map_image: bool = True
     map_show_scan: bool = False
+    # "classic" (room outlines, optional scan) or "app" (SharkClean-style,
+    # with the dock and the robot's live position while it cleans)
+    map_style: str = Field(default="classic", pattern=r"^(classic|app)$")
 
     # Also publish Ayla-only robots on accounts where skegox has others
     # (half-migrated accounts, issue #46). Off by default.

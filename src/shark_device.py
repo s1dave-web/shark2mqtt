@@ -204,6 +204,11 @@ class SharkVacuum:
     def _get_prop(self, name: str, default: Any = None) -> Any:
         return self._properties.get(name, default)
 
+    @property
+    def live_location(self) -> Any:
+        """Raw telemetry LiveLocation ({x_coord, y_coord, theta} in metres), if any."""
+        return self._properties.get("GET_LiveLocation")
+
     def _get_int_prop(self, name: str, default: int = 0) -> int:
         val = self._properties.get(name, default)
         try:
