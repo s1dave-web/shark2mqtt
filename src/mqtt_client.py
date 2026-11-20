@@ -20,6 +20,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Sensors announced only when the robot reports their data
+READABLE_SENSOR_KEYS = (
+    "battery_health", "recharge_resume_suggested", "recharge_resume", "mop_pad",
+    "robot_water_tank", "cleaning_phase", "total_cleans", "total_clean_minutes",
+    "total_clean_area_sqft", "clean_progress",
+)
+
 # HA discovery prefix (standard)
 HA_DISCOVERY_PREFIX = "homeassistant"
 
@@ -132,6 +139,40 @@ class MqttClient:
         self._map_sigs[dsn] = digest
         logger.debug("Published %s map for %s (%s), %d bytes", kind, device.product_name, dsn, size)
 
+    async def _publish_text_sensor(
+        self, device: SharkVacuum, key: str, name: str, options: list[str], icon: str,
+        enabled: bool = True, diagnostic: bool = False,
+    ) -> None:
+        """A sensor that reads as words (HA enum), from the attributes payload.
+
+        Retracted when ``enabled`` is false, so models without the data don't
+        get an entity stuck on "unknown".
+        """
+        dsn = device.dsn
+        uid = f"shark2mqtt_{dsn}"
+        slug = re.sub(r"[^a-z0-9]+", "_", device.product_name.lower()).strip("_")
+        topic = f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_{key}/config"
+        if not enabled:
+            await self._publish(topic, "", retain=True)
+            return
+        config = {
+            "name": name,
+            "unique_id": f"{uid}_{key}",
+            "object_id": f"{slug}_{key}",
+            "state_topic": f"{self._prefix}/{dsn}/attributes",
+            "value_template": f"{{{{ value_json.{key} }}}}",
+            "device_class": "enum",
+            "options": options,
+            "icon": icon,
+            "availability_topic": f"{self._prefix}/{dsn}/available",
+            "payload_available": "online",
+            "payload_not_available": "offline",
+            "device": device.device_info,
+        }
+        if diagnostic:
+            config["entity_category"] = "diagnostic"
+        await self._publish(topic, config, retain=True)
+
     async def publish_discovery(self, device: SharkVacuum) -> None:
         """Publish HA MQTT autodiscovery configs for a vacuum and its sensors."""
         dsn = device.dsn
@@ -148,6 +189,10 @@ class MqttClient:
                 "has_flow_mode": device.has_flow_mode,
                 "has_dock_tanks": device.has_dock_tanks,
                 "has_wet_dry": device.has_wet_dry,
+                # readable/lifetime sensors are only announced once their
+                # data shows up, so a late value must trigger a re-publish
+                "readable": sorted(k for k in READABLE_SENSOR_KEYS
+                                   if device.to_attributes_payload().get(k) is not None),
             },
             sort_keys=True,
         )
@@ -373,36 +418,17 @@ class MqttClient:
             retain=True,
         )
 
-        # Base water tanks (mop-washing docks only). Like the water flow
-        # select, retract the configs on models without them so an entity
-        # published by mistake never lingers in HA.
-        for key, name, field, icon in (
-            ("clean_tank_empty", "Clean Water Tank Empty", "clean_tank_empty", "mdi:water-off"),
-            ("dirty_tank_full", "Dirty Water Tank Full", "dirty_tank_full", "mdi:water-alert"),
+        # Base water tanks (mop-washing docks only), as readable text
+        # sensors. Retract the old binary sensors, which HA could only label
+        # OK/Problem, and the new ones on models without tanks.
+        for key in ("clean_tank_empty", "dirty_tank_full"):
+            await self._publish(f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_{key}/config", "", retain=True)
+        for key, name, options, icon in (
+            ("clean_tank_status", "Clean water tank", ["OK", "Empty"], "mdi:water"),
+            ("dirty_tank_status", "Dirty water tank", ["OK", "Full"], "mdi:water-alert"),
         ):
-            topic = f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_{key}/config"
-            if device.has_dock_tanks:
-                await self._publish(
-                    topic,
-                    {
-                        "name": name,
-                        "unique_id": f"{uid}_{key}",
-                        "object_id": f"{slug}_{key}",
-                        "state_topic": f"{self._prefix}/{dsn}/attributes",
-                        "value_template": f"{{{{ value_json.{field} }}}}",
-                        "payload_on": True,
-                        "payload_off": False,
-                        "device_class": "problem",
-                        "icon": icon,
-                        "availability_topic": f"{self._prefix}/{dsn}/available",
-                        "payload_available": "online",
-                        "payload_not_available": "offline",
-                        "device": device.device_info,
-                    },
-                    retain=True,
-                )
-            else:
-                await self._publish(topic, "", retain=True)
+            await self._publish_text_sensor(device, key, name, options, icon,
+                                            enabled=device.has_dock_tanks)
 
         # Lifetime runtime sensor (unit unconfirmed upstream, exposed raw)
         await self._publish(
@@ -423,46 +449,55 @@ class MqttClient:
             retain=True,
         )
 
-        # Maintenance binary sensors
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_replace_battery/config",
-            {
-                "name": "Replace Battery",
-                "unique_id": f"{uid}_replace_battery",
-                "object_id": f"{slug}_replace_battery",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.replace_battery }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "problem",
-                "entity_category": "diagnostic",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
-                "device": device.device_info,
-            },
-            retain=True,
-        )
+        # Maintenance / status sensors in words (the old binary sensors read
+        # "OK" for everything; retract them)
+        for key in ("replace_battery", "recommend_randr"):
+            await self._publish(f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_{key}/config", "", retain=True)
+        attrs = device.to_attributes_payload()
+        for key, name, options, icon, diagnostic in (
+            ("battery_health", "Battery health", ["Good", "Replace"], "mdi:battery-heart-variant", True),
+            ("recharge_resume_suggested", "Recharge & resume suggested", ["No", "Yes"],
+             "mdi:battery-sync-outline", True),
+            ("recharge_resume", "Recharge & resume", ["On", "Off"], "mdi:battery-sync", True),
+            ("mop_pad", "Mop pad", ["Attached", "Removed"], "mdi:water-outline", False),
+            ("robot_water_tank", "Robot water tank", ["OK", "Empty", "Removed"], "mdi:cup-water", False),
+            ("cleaning_phase", "Cleaning phase",
+             ["Docked", "Vacuuming", "Mopping", "Cleaning", "Returning", "Paused", "Idle", "Error"],
+             "mdi:robot-vacuum", False),
+        ):
+            await self._publish_text_sensor(device, key, name, options, icon,
+                                            enabled=attrs.get(key) is not None, diagnostic=diagnostic)
 
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_recommend_randr/config",
-            {
-                "name": "Recommend Rest And Recharge",
-                "unique_id": f"{uid}_recommend_randr",
-                "object_id": f"{slug}_recommend_randr",
+        # Lifetime statistics and clean progress (numbers)
+        for key, name, unit, device_class, state_class, icon in (
+            ("total_cleans", "Total cleans", None, None, "total_increasing", "mdi:counter"),
+            ("total_clean_minutes", "Total cleaning time", "min", "duration", "total_increasing", "mdi:timer-outline"),
+            ("total_clean_area_sqft", "Total area cleaned", "ft²", "area", "total_increasing", "mdi:texture-box"),
+            ("clean_progress", "Clean progress", "%", None, "measurement", "mdi:progress-check"),
+        ):
+            topic = f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_{key}/config"
+            if attrs.get(key) is None:
+                await self._publish(topic, "", retain=True)
+                continue
+            config = {
+                "name": name,
+                "unique_id": f"{uid}_{key}",
+                "object_id": f"{slug}_{key}",
                 "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.recommend_rest_and_recharge }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "problem",
-                "entity_category": "diagnostic",
+                "value_template": f"{{{{ value_json.{key} }}}}",
+                "state_class": state_class,
+                "icon": icon,
+                "entity_category": "diagnostic" if key != "clean_progress" else None,
                 "availability_topic": f"{self._prefix}/{dsn}/available",
                 "payload_available": "online",
                 "payload_not_available": "offline",
                 "device": device.device_info,
-            },
-            retain=True,
-        )
+            }
+            if unit:
+                config["unit_of_measurement"] = unit
+            if device_class:
+                config["device_class"] = device_class
+            await self._publish(topic, {k: v for k, v in config.items() if v is not None}, retain=True)
 
         # Device trigger for error events (fires in HA automation UI)
         await self._publish(

@@ -376,12 +376,14 @@ class TestDockWaterTanks:
         client = MqttClient(mock_config)
         client._publish = AsyncMock()
         await client.publish_discovery(make_tank_vacuum(TANKS_OK))
-        configs = {
-            c.args[0]: c.args[1] for c in client._publish.call_args_list
-            if c.args[0].endswith(("_clean_tank_empty/config", "_dirty_tank_full/config"))
-        }
-        assert len(configs) == 2
-        assert all(isinstance(payload, dict) and payload["device_class"] == "problem" for payload in configs.values())
+        calls = {c.args[0]: c.args[1] for c in client._publish.call_args_list}
+        new = {t: p for t, p in calls.items() if t.endswith(("_clean_tank_status/config", "_dirty_tank_status/config"))}
+        assert len(new) == 2
+        assert all(p["device_class"] == "enum" for p in new.values())
+        assert sorted(p["options"][1] for p in new.values()) == ["Empty", "Full"]
+        # the old OK/Problem binary sensors are retracted
+        old = {t: p for t, p in calls.items() if t.endswith(("_clean_tank_empty/config", "_dirty_tank_full/config"))}
+        assert len(old) == 2 and all(p == "" for p in old.values())
 
     @pytest.mark.asyncio
     async def test_discovery_retracts_tank_sensors_without_tanks(self, mock_config):

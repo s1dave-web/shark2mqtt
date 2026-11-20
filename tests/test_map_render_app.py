@@ -277,7 +277,7 @@ def test_position_log_reports_changes_and_hold_times(caplog):
 
     caplog.set_level("INFO")
     log, dev = PositionLog(), _device()
-    dev.live_location_switch = 0
+    dev.live_location_switch, dev.clean_progress = 0, 12
     for t, x in ((0.0, 1.0), (5.0, 1.0), (10.0, 1.5)):
         dev.live_location = {"x_coord": x, "y_coord": 0, "theta": 0}
         log.log(dev, t)
@@ -287,7 +287,7 @@ def test_position_log_reports_changes_and_hold_times(caplog):
     log.log(dev, 20.0)
     text = caplog.text
     assert "started, live_location_switch=0" in text
-    assert "same for 5.0s" in text
+    assert "same for 5.0s (progress=12%)" in text
     assert "moved 0.50 m after 10.0s" in text
     assert "live_location_switch 0 -> 1" in text
     assert text.rstrip().endswith("docked")

@@ -165,11 +165,12 @@ class PositionLog:
                 if old and pose:
                     moved = f", moved {math.dist(old[:2], pose[:2]):.2f} m"
                 moved += f" after {now - prev[1]:.1f}s"
-            logger.info("Position log [%s]: NEW %s (phase=%s%s)", device.product_name, where,
-                        cleaning_phase(device.cleaning_parameters), moved)
+            logger.info("Position log [%s]: NEW %s (phase=%s, progress=%s%%%s)", device.product_name, where,
+                        cleaning_phase(device.cleaning_parameters), device.clean_progress, moved)
             self._last[device.dsn] = (raw, now, switch)
         else:
-            logger.info("Position log [%s]: same for %.1fs", device.product_name, now - prev[1])
+            logger.info("Position log [%s]: same for %.1fs (progress=%s%%)", device.product_name,
+                        now - prev[1], device.clean_progress)
             self._last[device.dsn] = (prev[0], prev[1], switch)
 
 

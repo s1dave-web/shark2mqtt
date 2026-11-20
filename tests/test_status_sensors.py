@@ -1,0 +1,119 @@
+"""Readable status sensors (words instead of OK/Problem) and lifetime stats.
+
+Values mirror an RV3023XEUK during a vacuum-then-mop clean: the mop pad and
+the robot's water tank come off for the carpet pass and go back on to mop.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+
+from src.mqtt_client import MqttClient
+from src.shark_device import SharkVacuum
+from tests.conftest import make_skegox_device
+
+
+def vacuum(**reported) -> SharkVacuum:
+    data = make_skegox_device(operating_mode=reported.pop("operating_mode", 0))
+    rep = data["shadow"]["properties"]["reported"]
+    rep["DockedStatus"]["value"] = reported.pop("docked", 1)
+    for key, value in reported.items():
+        rep[key] = {"value": value}
+    return SharkVacuum.from_skegox(data)
+
+
+MOPPING = dict(operating_mode=8, docked=0, MopPlateAttached=True, WaterTankInstalled=True,
+               Water_Tank_Empty=False, CleaningParameters='{"Wet":1,"Dry":0,"Deep":1,"CleanStage":2}')
+VACUUMING = dict(operating_mode=8, docked=0, MopPlateAttached=False, WaterTankInstalled=False,
+                 CleaningParameters='{"Wet":0,"Dry":1,"Deep":1,"CleanStage":2}')
+
+
+@pytest.mark.parametrize("props, expected", [
+    ({}, "Docked"),
+    (VACUUMING, "Vacuuming"),
+    (MOPPING, "Mopping"),
+    (dict(operating_mode=2, docked=0), "Cleaning"),      # no CleaningParameters
+    (dict(operating_mode=3, docked=0), "Returning"),
+])
+def test_cleaning_phase(props, expected):
+    assert vacuum(**props).cleaning_phase == expected
+
+
+def test_mop_pad_and_robot_tank_follow_the_phase():
+    mop, vac = vacuum(**MOPPING), vacuum(**VACUUMING)
+    assert (mop.mop_pad, mop.robot_water_tank) == ("Attached", "OK")
+    assert (vac.mop_pad, vac.robot_water_tank) == ("Removed", "Removed")
+    assert vacuum(WaterTankInstalled=True, Water_Tank_Empty=True).robot_water_tank == "Empty"
+
+
+@pytest.mark.parametrize("value, health", [(0, "Good"), (False, "Good"), (1, "Replace"), ("true", "Replace")])
+def test_battery_health(value, health):
+    assert vacuum(ReplaceBattery=value).battery_health == health
+
+
+def test_recharge_and_resume_wording():
+    v = vacuum(RecommendRandR=False, Recharge_Resume=True)
+    assert (v.recharge_resume_suggested, v.recharge_resume) == ("No", "On")
+
+
+def test_missing_data_reads_as_unknown():
+    v = vacuum()
+    assert v.mop_pad is None and v.robot_water_tank is None and v.recharge_resume is None
+    assert v.total_cleans is None and v.clean_progress is None
+
+
+def test_lifetime_stats_and_progress():
+    data = make_skegox_device()
+    data["shadow"]["properties"]["reported"]["total_statistics"] = {
+        "cleanTimeMin": {"value": 73}, "cleanAreaSqft": {"value": 4330}, "cleanCount": {"value": 15}}
+    data["telemetry"]["live_progress"] = {"cleanedSize": 3, "percent": 42, "totalSize": 7}
+    v = SharkVacuum.from_skegox(data)
+    assert (v.total_cleans, v.total_clean_minutes, v.total_clean_area_sqft) == (15, 73, 4330.0)
+    assert v.clean_progress == 42
+
+
+@pytest.mark.asyncio
+async def test_discovery_uses_words_and_retracts_old_binary_sensors(mock_config):
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    await client.publish_discovery(vacuum(**MOPPING, ReplaceBattery=0, RecommendRandR=False, Recharge_Resume=True))
+    calls = {c.args[0]: c.args[1] for c in client._publish.call_args_list}
+
+    def cfg(key, domain="sensor"):
+        return next(p for t, p in calls.items() if t.endswith(f"/{domain}/shark2mqtt_" + t.split("shark2mqtt_")[1])
+                    and t.endswith(f"_{key}/config"))
+
+    health = cfg("battery_health")
+    assert health["device_class"] == "enum" and health["options"] == ["Good", "Replace"]
+    assert cfg("cleaning_phase")["options"][:3] == ["Docked", "Vacuuming", "Mopping"]
+    assert cfg("mop_pad")["value_template"] == "{{ value_json.mop_pad }}"
+    for old in ("replace_battery", "recommend_randr"):
+        assert cfg(old, "binary_sensor") == ""
+    # no lifetime stats reported -> those sensors are retracted, not left unknown
+    assert cfg("total_cleans") == ""
+
+
+@pytest.mark.asyncio
+async def test_area_is_published_in_square_feet_for_ha_to_convert(mock_config):
+    data = make_skegox_device()
+    data["shadow"]["properties"]["reported"]["total_statistics"] = {"cleanAreaSqft": {"value": 4330}}
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    await client.publish_discovery(SharkVacuum.from_skegox(data))
+    area = next(c.args[1] for c in client._publish.call_args_list
+                if c.args[0].endswith("_total_clean_area_sqft/config"))
+    assert (area["unit_of_measurement"], area["device_class"]) == ("ft²", "area")
+
+
+@pytest.mark.asyncio
+async def test_discovery_republishes_when_new_data_appears(mock_config):
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    await client.publish_discovery(vacuum())
+    first = client._publish.await_count
+    await client.publish_discovery(vacuum())                 # nothing new: skipped
+    assert client._publish.await_count == first
+    await client.publish_discovery(vacuum(MopPlateAttached=True))  # mop pad now known
+    assert client._publish.await_count > first

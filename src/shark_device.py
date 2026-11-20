@@ -29,6 +29,11 @@ from .const import (
     PROP_GET_MOP_PLATE_ATTACHED,
     PROP_GET_OPERATING_MODE,
     PROP_GET_POWER_MODE,
+    PROP_GET_LIVE_PROGRESS,
+    PROP_GET_RECHARGE_RESUME,
+    PROP_GET_TOTAL_STATISTICS,
+    PROP_GET_WATER_TANK_EMPTY,
+    PROP_GET_WATER_TANK_INSTALLED,
     PROP_GET_RECOMMEND_RANDR,
     PROP_GET_REPLACE_BATTERY,
     PROP_GET_ROBOT_FIRMWARE_VERSION,
@@ -226,6 +231,23 @@ class SharkVacuum:
     def live_location(self) -> Any:
         """Raw telemetry LiveLocation ({x_coord, y_coord, theta} in metres), if any."""
         return self._properties.get("GET_LiveLocation")
+
+    def _get_flag(self, name: str) -> bool | None:
+        """A true/false property (bool, 0/1 or "true"/"false"); None if absent."""
+        val = self._properties.get(name)
+        if val is None or val == "":
+            return None
+        if isinstance(val, str):
+            low = val.strip().lower()
+            if low in ("true", "1"):
+                return True
+            if low in ("false", "0"):
+                return False
+            return None
+        try:
+            return bool(int(val))
+        except (TypeError, ValueError):
+            return None
 
     def _get_int_prop(self, name: str, default: int = 0) -> int:
         val = self._properties.get(name, default)
@@ -464,6 +486,117 @@ class SharkVacuum:
     def recommend_rest_and_recharge(self) -> bool:
         return self._get_int_prop(PROP_GET_RECOMMEND_RANDR) == 1
 
+    # --- readable status sensors ---
+
+    @staticmethod
+    def _word(flag: bool | None, yes: str, no: str) -> str | None:
+        return None if flag is None else (yes if flag else no)
+
+    @property
+    def clean_tank_status(self) -> str | None:
+        """Base clean water tank: "OK" or "Empty" (empty or removed)."""
+        return self._word(self.clean_tank_empty, "Empty", "OK")
+
+    @property
+    def dirty_tank_status(self) -> str | None:
+        """Base dirty water tank: "OK" or "Full" (full or removed)."""
+        return self._word(self.dirty_tank_full, "Full", "OK")
+
+    @property
+    def battery_health(self) -> str | None:
+        """"Good", or "Replace" when the robot asks for a new battery."""
+        return self._word(self._get_flag(PROP_GET_REPLACE_BATTERY), "Replace", "Good")
+
+    @property
+    def recharge_resume_suggested(self) -> str | None:
+        """RecommendRandR: the app suggesting Recharge & Resume ("Yes"/"No")."""
+        return self._word(self._get_flag(PROP_GET_RECOMMEND_RANDR), "Yes", "No")
+
+    @property
+    def recharge_resume(self) -> str | None:
+        """The Recharge & Resume setting ("On"/"Off")."""
+        return self._word(self._get_flag(PROP_GET_RECHARGE_RESUME), "On", "Off")
+
+    @property
+    def mop_pad(self) -> str | None:
+        """Mop pad on the robot: "Attached" or "Removed"."""
+        return self._word(self._get_flag(PROP_GET_MOP_PLATE_ATTACHED), "Attached", "Removed")
+
+    @property
+    def robot_water_tank(self) -> str | None:
+        """The robot's own water tank: "Removed", "Empty" or "OK"."""
+        installed = self._get_flag(PROP_GET_WATER_TANK_INSTALLED)
+        if installed is None:
+            return None
+        if not installed:
+            return "Removed"
+        return "Empty" if self._get_flag(PROP_GET_WATER_TANK_EMPTY) else "OK"
+
+    @property
+    def cleaning_phase(self) -> str:
+        """What the robot is doing, in words: Docked, Vacuuming, Mopping,
+        Cleaning (phase unknown), Returning, Paused, Idle or Error."""
+        state = self.ha_state
+        if state != "cleaning":
+            return {"docked": "Docked", "returning": "Returning", "paused": "Paused",
+                    "error": "Error"}.get(state, "Idle")
+        params = self._properties.get(PROP_GET_CLEANING_PARAMETERS)
+        if isinstance(params, str):
+            try:
+                params = json.loads(params)
+            except json.JSONDecodeError:
+                params = None
+        if isinstance(params, dict):
+            if params.get("Wet"):
+                return "Mopping"
+            if params.get("Dry"):
+                return "Vacuuming"
+        return "Cleaning"
+
+    def _total_stat(self, key: str) -> float | None:
+        stats = self._properties.get(PROP_GET_TOTAL_STATISTICS)
+        if not isinstance(stats, dict):
+            return None
+        val = stats.get(key)
+        if isinstance(val, dict):
+            val = val.get("value")
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return None
+
+    @property
+    def total_cleans(self) -> int | None:
+        val = self._total_stat("cleanCount")
+        return None if val is None else int(val)
+
+    @property
+    def total_clean_minutes(self) -> int | None:
+        val = self._total_stat("cleanTimeMin")
+        return None if val is None else int(val)
+
+    @property
+    def total_clean_area_sqft(self) -> float | None:
+        """Lifetime area cleaned, in square feet as the robot reports it
+        (HA's area device class converts it to the user's units)."""
+        return self._total_stat("cleanAreaSqft")
+
+    @property
+    def clean_progress(self) -> int | None:
+        """Current clean's progress (telemetry live_progress), percent."""
+        prog = self._properties.get(PROP_GET_LIVE_PROGRESS)
+        if isinstance(prog, str):
+            try:
+                prog = json.loads(prog)
+            except json.JSONDecodeError:
+                return None
+        if not isinstance(prog, dict):
+            return None
+        try:
+            return int(prog.get("percent"))
+        except (TypeError, ValueError):
+            return None
+
     @property
     def schedule(self) -> dict[str, Any] | None:
         val = self._get_prop(PROP_GET_SCHEDULE)
@@ -511,6 +644,21 @@ class SharkVacuum:
         if self.has_dock_tanks:
             attrs["clean_tank_empty"] = self.clean_tank_empty
             attrs["dirty_tank_full"] = self.dirty_tank_full
+            attrs["clean_tank_status"] = self.clean_tank_status
+            attrs["dirty_tank_status"] = self.dirty_tank_status
+        # Readable status / lifetime sensors (None -> "unknown" in HA)
+        attrs.update({
+            "battery_health": self.battery_health,
+            "recharge_resume_suggested": self.recharge_resume_suggested,
+            "recharge_resume": self.recharge_resume,
+            "mop_pad": self.mop_pad,
+            "robot_water_tank": self.robot_water_tank,
+            "cleaning_phase": self.cleaning_phase,
+            "total_cleans": self.total_cleans,
+            "total_clean_minutes": self.total_clean_minutes,
+            "total_clean_area_sqft": self.total_clean_area_sqft,
+            "clean_progress": self.clean_progress,
+        })
         if self.rooms:
             attrs["rooms"] = self.rooms
             attrs["floor_id"] = self.floor_id
