@@ -213,6 +213,11 @@ class SharkVacuum:
             return 0
 
     @property
+    def cleaning_parameters(self) -> Any:
+        """Raw CleaningParameters ({"Wet", "Dry", "Deep", "CleanStage"}), if any."""
+        return self._properties.get("GET_CleaningParameters")
+
+    @property
     def live_location(self) -> Any:
         """Raw telemetry LiveLocation ({x_coord, y_coord, theta} in metres), if any."""
         return self._properties.get("GET_LiveLocation")

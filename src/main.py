@@ -16,7 +16,7 @@ from .ayla_api import AylaApi, MardData, debug_dump_mard_structure, parse_mard
 from .config import Settings
 from .exc import SharkAuthError
 from .map_render import render_map_svg
-from .map_render_app import live_pose, parse_carpet, render_app_svg
+from .map_render_app import cleaning_phase, live_pose, parse_carpet, render_app_svg
 from .mqtt_client import MqttClient
 from .shark_auth import SharkAuth
 from .shark_device import SharkVacuum
@@ -144,15 +144,17 @@ async def _publish_floor_plan(
     """
     if not config.map_image or mard is None or not isinstance(mard.raw, bytes):
         return
-    robot = None
+    robot = phase = None
     docked = device.ha_state == "docked"
     if config.map_style == "app" and not docked:
         robot = live_pose(device.live_location)
+        phase = cleaning_phase(device.cleaning_parameters)  # vacuum / mop
     # Redraw when the file changes or (app style) the robot moves ~10 cm,
-    # turns ~6 degrees, docks, or the carpet map is refreshed.
+    # turns ~6 degrees, docks, switches between vacuuming and mopping, or the
+    # carpet map is refreshed.
     key: Any = mard.raw
     if config.map_style == "app":
-        key = (id(mard.raw), docked, tuple(round(v, 1) for v in robot) if robot else None,
+        key = (id(mard.raw), docked, phase, tuple(round(v, 1) for v in robot) if robot else None,
                id(carpet) if carpet else None)
         if rendered.get(device.dsn) == key:
             return
@@ -162,7 +164,7 @@ async def _publish_floor_plan(
     try:
         if config.map_style == "app":
             mard_dict = json.loads(mard.raw.decode("utf-8"))
-            svg = render_app_svg(mard_dict, robot=robot, docked=docked, carpet=carpet)
+            svg = render_app_svg(mard_dict, robot=robot, docked=docked, carpet=carpet, phase=phase)
             if svg is None:  # unrecognised map data: fall back to the classic plan
                 svg = render_map_svg(mard.raw, show_scan=config.map_show_scan)
         else:

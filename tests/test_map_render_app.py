@@ -17,6 +17,7 @@ from src.ayla_api import parse_mard
 from src.main import _fetch_carpet, _publish_floor_plan
 from src.map_render_app import (
     _fit_cells_to_metres,
+    cleaning_phase,
     live_pose,
     parse_carpet,
     parse_map,
@@ -102,8 +103,9 @@ def test_fit_recovers_mirrored_axes():
 
 
 def _robot_centre(svg: str) -> tuple[float, float]:
-    m = re.search(r'<g transform="translate\(([\d.]+),([\d.]+)\) rotate', svg)
-    return float(m.group(1)), float(m.group(2))
+    # the robot is the last translated group (the dock is drawn before it)
+    m = re.findall(r'<g transform="translate\(([\d.]+),([\d.]+)\) rotate', svg)[-1]
+    return float(m[0]), float(m[1])
 
 
 def test_svg_has_rooms_labels_and_robot():
@@ -144,9 +146,10 @@ def test_unusable_map_is_none(mard):
     assert render_app_svg(mard) is None
 
 
-def _device(state="cleaning", live=None):
+def _device(state="cleaning", live=None, params='{"Wet":0,"Dry":1}'):
     dev = MagicMock()
     dev.dsn, dev.product_name, dev.ha_state, dev.live_location = "SND1", "Shark", state, live
+    dev.cleaning_parameters = params
     return dev
 
 
@@ -204,14 +207,35 @@ def test_carpet_stripes_are_joined_and_holes_filled():
     assert parse_carpet(b"not a protobuf") is None
 
 
-def test_carpet_is_dotted_only_while_cleaning():
+def test_cleaning_views_follow_the_phase():
     mard, carpet = make_map(), parse_carpet(make_persistent())
-    busy = render_app_svg(mard, robot=(-0.5, -0.5, 0.0), carpet=carpet)
+    vac = render_app_svg(mard, robot=(-0.5, -0.5, 0.0), carpet=carpet, phase="vacuum")
+    mop = render_app_svg(mard, robot=(-0.5, -0.5, 0.0), carpet=carpet, phase="mop")
     idle = render_app_svg(mard, docked=True, carpet=carpet)
-    assert "#f1f0f5" in busy and busy.count("data:image/png") == 3  # furniture x2 + carpet
-    assert 'id="beam"' in busy
-    assert "#f1f0f5" not in idle and idle.count("data:image/png") == 2
-    assert 'id="beam"' not in idle
+    # cleaning: two region layers + furniture x2, an outline traced along the active area
+    for svg in (vac, mop):
+        assert svg.count("data:image/png") == 4 and '<path d="M' in svg
+        assert 'id="beam"' in svg
+    assert 'stroke="#7a1ff0" stroke-width="3" stroke-linecap' in vac and 'fill="#7a1ff0"' in vac
+    assert 'stroke="#3fd3c6" stroke-width="3" stroke-linecap' in mop and 'fill="#0f86b0"' in mop
+    # docked: plain lavender rooms outlined along their walls, no regions or beam
+    assert idle.count("data:image/png") == 2 and 'id="beam"' not in idle
+    assert idle.count('fill="none" stroke="#7a1ff0"') == 2
+
+
+def test_without_carpet_data_whole_rooms_are_active():
+    mop = render_app_svg(make_map(), robot=(-0.5, -0.5, 0.0), phase="mop")
+    assert 'fill="#c8f5ef"' in mop and mop.count('fill="none" stroke="#3fd3c6"') == 2
+
+
+@pytest.mark.parametrize("value, expected", [
+    ('{"Wet":0,"Dry":1,"Deep":1,"CleanStage":2}', "vacuum"),
+    ({"Wet": 1, "Dry": 0}, "mop"),
+    ({"Wet": 1, "Dry": 1}, "mop"),
+    ({"Wet": 0, "Dry": 0}, None), (None, None), ("garbage", None),
+])
+def test_cleaning_phase(value, expected):
+    assert cleaning_phase(value) == expected
 
 
 @pytest.mark.asyncio
@@ -234,3 +258,15 @@ async def test_new_carpet_map_triggers_a_redraw():
     await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, None)
     await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, parse_carpet(make_persistent()))
     assert mqtt.publish_map.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_switching_to_mop_redraws_in_mop_colours():
+    mqtt, rendered = AsyncMock(), {}
+    mard = parse_mard(json.dumps(make_map()).encode(), "Shark", "SND1", source="test")
+    dev = _device(live={"x_coord": -1.0, "y_coord": -1.0, "theta": 0})
+    await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, None)
+    dev.cleaning_parameters = '{"Wet":1,"Dry":0}'  # same spot, now mopping
+    await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, None)
+    assert mqtt.publish_map.await_count == 2
+    assert 'fill="#0f86b0"' in mqtt.publish_map.await_args.args[1]

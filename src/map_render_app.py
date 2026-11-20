@@ -22,8 +22,9 @@ Carpet comes from a separate file, ``Persistent_Floor_<n>``: its field 20.4
 is a grid (same header layout) where non-zero cells are carpet the robot has
 detected under it (Map_Review_Status "...CarpetDetect"). The raw layer is
 streaky - one stripe per pass - so it is closed into solid areas before
-drawing. As in the app, carpet is shown dotted while the robot is cleaning
-(it vacuums carpet first, then vacuums and mops hard floor).
+drawing. While cleaning, the view follows the phase in CleaningParameters
+(Dry -> vacuuming, carpet first; Wet -> mopping hard floor), as the app does:
+the area being cleaned is filled and outlined along its own edge.
 
 Pure standard library, like ``map_render``.
 """
@@ -44,18 +45,14 @@ logger = logging.getLogger(__name__)
 PX_PER_M = 80.0
 MARGIN_M = 0.6
 HALO_M = 0.30          # grey border around the rooms
-ROBOT_R_M = 0.19       # ~34 cm robot, drawn a touch larger to read well
+ROBOT_R_M = 0.22       # ~34 cm robot, drawn larger so it reads like the app's
 
 BG = "#fafafc"
 HALO = "#d9d9de"
-ROOM_FILL = "#ddccf7"
-ROOM_IDLE = "#f1f0f5"   # hard floor, while a clean is running
-DOT = "#8a3cf2"
 CARPET_CLOSE = 3        # cells: join carpet stripes into solid areas
-ROOM_LINE = "#7a1ff0"
+BEAM = "#7a1ff0"
 FURN = (200, 200, 205, 255)
 FURN_SHADOW = (150, 150, 158, 255)
-LABEL_BG = "#7a1ff0"
 ROBOT = "#2d2d32"
 
 WALL = 100
@@ -321,15 +318,152 @@ def _furniture_png(m: dict[str, Any], colour: tuple[int, int, int, int]) -> byte
     return _png(w, h, rows)
 
 
+# Colours per view. "idle" is the docked plan; while cleaning, the area being
+# cleaned now is "active" and the rest "inactive", as the app shows them.
+THEMES: dict[str, dict[str, Any]] = {
+    "idle": {"label": "#7a1ff0", "line": "#7a1ff0", "fill": "#ddccf7"},
+    "vacuum": {"label": "#7a1ff0", "line": "#7a1ff0",
+               "active": "#ddccf7", "active_dot": "#8a3cf2",
+               "inactive": "#f1f0f5", "inactive_dot": None},
+    "mop": {"label": "#0f86b0", "line": "#3fd3c6",
+            "active": "#c8f5ef", "active_dot": None,
+            "inactive": "#ececef", "inactive_dot": "#b5b5bb"},
+}
+CARPET_PX = 6            # PNG pixels per grid cell
+DOT_EVERY = 7            # px between dots (~7 cm at 6 cm cells)
+
+
+def _rgba(hex_colour: str) -> bytes:
+    return bytes(int(hex_colour[i:i + 2], 16) for i in (1, 3, 5)) + b"\xff"
+
+
+def _regions(m: dict[str, Any], carpet: dict[str, Any]) -> tuple[list[list[bool]], list[list[bool]]]:
+    """(carpet, hard floor) masks on the carpet grid, both limited to the rooms.
+
+    Cached on the carpet dict per set of room outlines.
+    """
+    key = tuple(tuple(r["pts"]) for r in m["rooms"])
+    if carpet.get("_regions_key") == key:
+        return carpet["_regions"]
+    w, h, res, ox, oy = carpet["w"], carpet["h"], carpet["res"], carpet["ox"], carpet["oy"]
+    polys = [r["pts"] for r in m["rooms"]]
+    rug, hard = [], []
+    for y in range(h):
+        rr, hr = [], []
+        for x in range(w):
+            inside = any(_inside(ox + (x + 0.5) * res, oy + (y + 0.5) * res, p) for p in polys)
+            c = carpet["mask"][y][x]
+            rr.append(inside and c)
+            hr.append(inside and not c)
+        rug.append(rr)
+        hard.append(hr)
+    # specks under ~0.1 m2 read as noise, not floor to clean
+    rug, hard = _drop_specks(rug, 25), _drop_specks(hard, 25)
+    carpet["_regions_key"], carpet["_regions"] = key, (rug, hard)
+    return rug, hard
+
+
+def _region_png(mask: list[list[bool]], fill: str, dot: str | None) -> str:
+    """A region as a base64 PNG: solid fill, optionally dotted."""
+    h, w, s = len(mask), len(mask[0]), CARPET_PX
+    f, d, clear = _rgba(fill), _rgba(dot) if dot else None, b"\x00\x00\x00\x00"
+    rows = []
+    for py in range(h * s):
+        cells = mask[h - 1 - py // s]  # PNG top row = highest y
+        dot_row = d is not None and (py % DOT_EVERY) in (2, 3)
+        row = bytearray()
+        for px in range(w * s):
+            if not cells[px // s]:
+                row += clear
+            elif dot_row and (px % DOT_EVERY) in (2, 3):
+                row += d
+            else:
+                row += f
+        rows.append(bytes(row))
+    return base64.b64encode(_png(w * s, h * s, rows)).decode()
+
+
+# Marching squares: for each 2x2 block of cell centres, which block edges the
+# region boundary crosses (edges: 0 bottom, 1 right, 2 top, 3 left). Corner
+# bits: 1 = bottom-left, 2 = bottom-right, 4 = top-right, 8 = top-left.
+_MS = {1: ((3, 0),), 2: ((0, 1),), 3: ((3, 1),), 4: ((1, 2),), 5: ((3, 2), (1, 0)),
+       6: ((0, 2),), 7: ((3, 2),), 8: ((2, 3),), 9: ((2, 0),), 10: ((0, 3), (2, 1)),
+       11: ((2, 1),), 12: ((1, 3),), 13: ((1, 0),), 14: ((0, 3),)}
+_EDGE_MID = {0: (0.5, 0.0), 1: (1.0, 0.5), 2: (0.5, 1.0), 3: (0.0, 0.5)}
+
+
+def _outline_path(mask: list[list[bool]], ox: float, oy: float, res: float, X, Y) -> str:
+    """SVG path along the edge of a region (marching squares, so corners are
+    cut at 45 degrees like the app's outlines rather than stair-stepped)."""
+    h, w = len(mask), len(mask[0])
+
+    def on(x: int, y: int) -> bool:
+        return 0 <= x < w and 0 <= y < h and mask[y][x]
+
+    d = []
+    for y in range(-1, h):
+        for x in range(-1, w):
+            case = (on(x, y) | on(x + 1, y) << 1 | on(x + 1, y + 1) << 2 | on(x, y + 1) << 3)
+            for e0, e1 in _MS.get(case, ()):
+                (ax, ay), (bx, by) = _EDGE_MID[e0], _EDGE_MID[e1]
+                # block corners sit on cell centres: (x + 0.5, y + 0.5)
+                x0, y0 = ox + (x + 0.5 + ax) * res, oy + (y + 0.5 + ay) * res
+                x1, y1 = ox + (x + 0.5 + bx) * res, oy + (y + 0.5 + by) * res
+                d.append(f"M{X(x0):.1f},{Y(y0):.1f}L{X(x1):.1f},{Y(y1):.1f}")
+    return "".join(d)
+
+
+def _drop_specks(mask: list[list[bool]], min_cells: int) -> list[list[bool]]:
+    """Remove connected pieces smaller than ``min_cells``."""
+    h, w = len(mask), len(mask[0])
+    out = [row[:] for row in mask]
+    seen = [[False] * w for _ in range(h)]
+    for sy in range(h):
+        for sx in range(w):
+            if not mask[sy][sx] or seen[sy][sx]:
+                continue
+            comp, stack = [], [(sx, sy)]
+            seen[sy][sx] = True
+            while stack:
+                x, y = stack.pop()
+                comp.append((x, y))
+                for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                    if 0 <= nx < w and 0 <= ny < h and mask[ny][nx] and not seen[ny][nx]:
+                        seen[ny][nx] = True
+                        stack.append((nx, ny))
+            if len(comp) < min_cells:
+                for x, y in comp:
+                    out[y][x] = False
+    return out
+
+
+def cleaning_phase(params: Any) -> str | None:
+    """'vacuum' or 'mop' from the CleaningParameters property, else None."""
+    if isinstance(params, str):
+        try:
+            params = json.loads(params)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(params, dict):
+        return None
+    if params.get("Wet"):
+        return "mop"
+    if params.get("Dry"):
+        return "vacuum"
+    return None
+
+
 def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | None = None,
                    docked: bool = False, cleaning: bool | None = None,
-                   carpet: dict[str, Any] | None = None) -> str | None:
+                   carpet: dict[str, Any] | None = None, phase: str | None = None) -> str | None:
     """SVG floor plan in the app's style.
 
-    ``robot`` is the live pose (x, y, heading) in metres. When ``docked`` (or
+    ``robot`` is the live pose (x, y, heading) in metres; when ``docked`` (or
     no pose is known) the robot is drawn on its dock. While ``cleaning``
-    (default: not docked and a live pose is known) hard floor is drawn pale
-    and ``carpet`` (from :func:`parse_carpet`) dotted, as the app does.
+    (default: not docked and a live pose is known) the view follows the
+    ``phase``: "vacuum" (carpet first: carpet lavender and dotted, outlined in
+    purple) or "mop" (hard floor mint, outlined in teal; carpet grey and
+    dotted). Without carpet data the whole of each room is the active area.
     """
     try:
         m = parse_map(mard)
@@ -339,16 +473,21 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
     if not m or not m["rooms"]:
         return None
 
+    if cleaning is None:
+        cleaning = not docked and robot is not None
+    view = (phase if phase in ("vacuum", "mop") else "vacuum") if cleaning else "idle"
+    theme = THEMES[view]
+
     pose = None if docked else robot
     if pose is None:
         pose = m["dock"] or m["pose"]
 
+    # Frame the rooms and dock only, so the image doesn't shift as the robot moves.
     xs = [x for r in m["rooms"] for x, _ in r["pts"]]
     ys = [y for r in m["rooms"] for _, y in r["pts"]]
-    for p in (m["dock"], pose):
-        if p:
-            xs.append(p[0])
-            ys.append(p[1])
+    if m["dock"]:
+        xs.append(m["dock"][0])
+        ys.append(m["dock"][1])
     xmin, xmax = min(xs) - MARGIN_M, max(xs) + MARGIN_M
     ymin, ymax = min(ys) - MARGIN_M, max(ys) + MARGIN_M
     k = PX_PER_M
@@ -364,22 +503,47 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
         return " ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in pts)
 
     out = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W:.0f} {H:.0f}" '
-        f'width="{W:.0f}" height="{H:.0f}" '
-        f'font-family="Helvetica Neue, Helvetica, Arial, sans-serif">',
+        (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W:.0f} {H:.0f}" '
+         f'width="{W:.0f}" height="{H:.0f}" '
+         f'font-family="Helvetica Neue, Helvetica, Arial, sans-serif">'),
         f'<rect width="100%" height="100%" fill="{BG}"/>',
     ]
     halo_px = 2 * HALO_M * k
     for r in m["rooms"]:
         out.append(f'<polygon points="{poly(r["pts"])}" fill="{HALO}" stroke="{HALO}" '
                    f'stroke-width="{halo_px:.0f}" stroke-linejoin="round"/>')
-    if cleaning is None:
-        cleaning = not docked and robot is not None
-    base = ROOM_IDLE if cleaning else ROOM_FILL
-    for r in m["rooms"]:
-        out.append(f'<polygon points="{poly(r["pts"])}" fill="{base}"/>')
-    if cleaning and carpet:
-        out.append(_carpet_svg(carpet, m["rooms"], k, X, Y, poly))
+
+    outline = None  # SVG for the active area's edge, drawn after furniture
+    if view == "idle" or not carpet:
+        # whole rooms are one area
+        fill = theme["fill"] if view == "idle" else theme["active"]
+        for r in m["rooms"]:
+            out.append(f'<polygon points="{poly(r["pts"])}" fill="{fill}"/>')
+        if view != "idle" and theme["active_dot"]:
+            dot = 0.09 * k
+            out.append(f'<defs><pattern id="dots" width="{dot:.1f}" height="{dot:.1f}" '
+                       f'patternUnits="userSpaceOnUse"><circle cx="{dot / 2:.1f}" cy="{dot / 2:.1f}" '
+                       f'r="{dot * 0.16:.1f}" fill="{theme["active_dot"]}"/></pattern></defs>')
+            for r in m["rooms"]:
+                out.append(f'<polygon points="{poly(r["pts"])}" fill="url(#dots)"/>')
+        outline = "".join(f'<polygon points="{poly(r["pts"])}" fill="none" stroke="{theme["line"]}" '
+                          f'stroke-width="3" stroke-linejoin="round"/>' for r in m["rooms"])
+    else:
+        rug, hard = _regions(m, carpet)
+        active, inactive = (rug, hard) if view == "vacuum" else (hard, rug)
+        gx, gy = X(carpet["ox"]), Y(carpet["oy"] + carpet["h"] * carpet["res"])
+        gw, gh = carpet["w"] * carpet["res"] * k, carpet["h"] * carpet["res"] * k
+        cache = carpet.setdefault("_png", {})
+        for name, mask, fill, dot in (("inactive", inactive, theme["inactive"], theme["inactive_dot"]),
+                                      ("active", active, theme["active"], theme["active_dot"])):
+            ck = (view, name, carpet.get("_regions_key"))
+            if ck not in cache:
+                cache[ck] = _region_png(mask, fill, dot)
+            out.append(f'<image href="data:image/png;base64,{cache[ck]}" x="{gx:.1f}" y="{gy:.1f}" '
+                       f'width="{gw:.1f}" height="{gh:.1f}" preserveAspectRatio="none"/>')
+        path = _outline_path(active, carpet["ox"], carpet["oy"], carpet["res"], X, Y)
+        outline = (f'<path d="{path}" fill="none" stroke="{theme["line"]}" stroke-width="3" '
+                   f'stroke-linecap="round"/>')
 
     # furniture: one PNG with the grid, stretched over the grid's footprint
     gx, gy = X(m["ox"]), Y(m["oy"] + m["h"] * m["res"])
@@ -389,20 +553,11 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
         png = base64.b64encode(_furniture_png(m, colour)).decode()
         out.append(f'<image href="data:image/png;base64,{png}" x="{gx + dx:.1f}" y="{gy + dx:.1f}" '
                    f'width="{gw:.1f}" height="{gh:.1f}" preserveAspectRatio="none"/>')
+    out.append(outline)
 
-    for r in m["rooms"]:
-        out.append(f'<polygon points="{poly(r["pts"])}" fill="none" stroke="{ROOM_LINE}" '
-                   f'stroke-width="3" stroke-linejoin="round"/>')
-
-    # dock and robot
     rr = ROBOT_R_M * k
     if m["dock"]:
-        dx_, dy_, da = m["dock"]
-        bx, by = X(dx_ - math.cos(da) * ROBOT_R_M * 1.05), Y(dy_ - math.sin(da) * ROBOT_R_M * 1.05)
-        deg = -math.degrees(da)
-        out.append(f'<rect x="{bx - rr * 0.35:.1f}" y="{by - rr * 1.05:.1f}" width="{rr * 0.7:.1f}" '
-                   f'height="{rr * 2.1:.1f}" rx="{rr * 0.2:.1f}" fill="{ROBOT}" '
-                   f'transform="rotate({deg:.1f} {bx:.1f} {by:.1f})"/>')
+        out.append(_dock_svg(X(m["dock"][0]), Y(m["dock"][1]), m["dock"][2], rr))
     if pose:
         out.append(_robot_svg(X(pose[0]), Y(pose[1]), pose[2], rr, beam=bool(cleaning)))
 
@@ -415,7 +570,7 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
         tw = len(r["name"]) * fs * 0.58
         ph = fs * 1.6
         out.append(f'<rect x="{cx - tw / 2 - fs * 0.7:.1f}" y="{cy - ph / 2:.1f}" '
-                   f'width="{tw + fs * 1.4:.1f}" height="{ph:.1f}" rx="{ph / 2:.1f}" fill="{LABEL_BG}"/>')
+                   f'width="{tw + fs * 1.4:.1f}" height="{ph:.1f}" rx="{ph / 2:.1f}" fill="{theme["label"]}"/>')
         out.append(f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle" dominant-baseline="central" '
                    f'font-size="{fs}" font-weight="700" fill="#ffffff">{escape(r["name"])}</text>')
 
@@ -423,44 +578,24 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
     return "\n".join(out)
 
 
-CARPET_PX = 6            # PNG pixels per carpet cell
-DOT_EVERY = 7            # px between dots (~7 cm at 6 cm cells)
+def _dock_svg(px: float, py: float, heading: float, rr: float) -> str:
+    """The dock: a base station behind where the robot parks, facing ``heading``.
 
-
-def _carpet_png(carpet: dict[str, Any]) -> str:
-    """Dotted lavender carpet as a base64 PNG (cached on the carpet dict)."""
-    if "png" in carpet:
-        return carpet["png"]
-    w, h, s = carpet["w"], carpet["h"], CARPET_PX
-    fill = bytes(int(ROOM_FILL[i:i + 2], 16) for i in (1, 3, 5)) + b"\xff"
-    dot = bytes(int(DOT[i:i + 2], 16) for i in (1, 3, 5)) + b"\xff"
-    clear = b"\x00\x00\x00\x00"
-    rows = []
-    for py in range(h * s):
-        cells = carpet["mask"][h - 1 - py // s]  # PNG top row = highest y
-        on_dot_row = (py % DOT_EVERY) in (2, 3)
-        row = bytearray()
-        for px in range(w * s):
-            if not cells[px // s]:
-                row += clear
-            elif on_dot_row and (px % DOT_EVERY) in (2, 3):
-                row += dot
-            else:
-                row += fill
-        rows.append(bytes(row))
-    carpet["png"] = base64.b64encode(_png(w * s, h * s, rows)).decode()
-    return carpet["png"]
-
-
-def _carpet_svg(carpet, rooms, k, X, Y, poly) -> str:
-    """Dotted carpet areas, clipped to the rooms."""
-    w, h, res = carpet["w"], carpet["h"], carpet["res"]
-    gx, gy = X(carpet["ox"]), Y(carpet["oy"] + h * res)
-    clip = "".join(f'<polygon points="{poly(r["pts"])}"/>' for r in rooms)
-    return (f'<defs><clipPath id="rooms">{clip}</clipPath></defs>'
-            f'<image href="data:image/png;base64,{_carpet_png(carpet)}" x="{gx:.1f}" y="{gy:.1f}" '
-            f'width="{w * res * k:.1f}" height="{h * res * k:.1f}" preserveAspectRatio="none" '
-            f'clip-path="url(#rooms)"/>')
+    Drawn facing +x (the robot drives off towards +x) and rotated into place.
+    """
+    deg = -math.degrees(heading)
+    back = -rr * 1.05            # station sits just behind the parked robot
+    depth, width = rr * 1.25, rr * 2.5
+    x0 = back - depth
+    return (f'<g transform="translate({px:.1f},{py:.1f}) rotate({deg:.1f})">'
+            f'<rect x="{x0 - 2:.1f}" y="{-width / 2 - 2:.1f}" width="{depth + 4:.1f}" '
+            f'height="{width + 4:.1f}" rx="{rr * 0.25:.1f}" fill="#ffffff" opacity="0.9"/>'
+            f'<rect x="{x0:.1f}" y="{-width / 2:.1f}" width="{depth:.1f}" height="{width:.1f}" '
+            f'rx="{rr * 0.22:.1f}" fill="{ROBOT}"/>'
+            f'<rect x="{back - rr * 0.22:.1f}" y="{-width / 2 + rr * 0.15:.1f}" width="{rr * 0.32:.1f}" '
+            f'height="{width - rr * 0.3:.1f}" rx="{rr * 0.1:.1f}" fill="#5a5a62"/>'
+            f'<circle cx="{x0 + depth * 0.38:.1f}" r="{rr * 0.13:.1f}" fill="#3fd3c6"/>'
+            '</g>')
 
 
 def _robot_svg(px: float, py: float, heading: float, rr: float, beam: bool) -> str:
@@ -477,8 +612,8 @@ def _robot_svg(px: float, py: float, heading: float, rr: float, beam: bool) -> s
         parts.append(
             '<defs><radialGradient id="beam" cx="0" cy="0" r="1" gradientUnits="objectBoundingBox" '
             'fx="0" fy="0.5">'
-            f'<stop offset="0" stop-color="{ROOM_LINE}" stop-opacity="0.6"/>'
-            f'<stop offset="1" stop-color="{ROOM_LINE}" stop-opacity="0"/>'
+            f'<stop offset="0" stop-color="{BEAM}" stop-opacity="0.6"/>'
+            f'<stop offset="1" stop-color="{BEAM}" stop-opacity="0"/>'
             '</radialGradient></defs>'
             f'<path d="M{rr * 0.5:.1f},0 L{bx:.1f},{-by:.1f} A{reach:.1f},{reach:.1f} 0 0 1 {bx:.1f},{by:.1f} Z" '
             'fill="url(#beam)"/>')
