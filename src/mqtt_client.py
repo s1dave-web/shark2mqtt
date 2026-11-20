@@ -223,6 +223,7 @@ class MqttClient:
                 "readable": sorted(k for k in READABLE_SENSOR_KEYS
                                    if device.to_attributes_payload().get(k) is not None),
                 "settings": sorted(device.settings),
+                "has_schedule": bool(device.schedule),
             },
             sort_keys=True,
         )
@@ -532,6 +533,35 @@ class MqttClient:
         ):
             await self._publish_text_sensor(device, key, name, options, icon,
                                             enabled=attrs.get(key) is not None, diagnostic=diagnostic)
+
+        # Schedule: the next scheduled clean (timestamp, so HA shows "in 3
+        # hours" and automations can use it) and a readable summary.
+        has_schedule = bool(attrs.get("schedule"))
+        for key, name, extra in (
+            ("next_scheduled_clean", "Next scheduled clean",
+             {"device_class": "timestamp", "icon": "mdi:calendar-clock",
+              "json_attributes_topic": f"{self._prefix}/{dsn}/attributes",
+              "json_attributes_template": '{{ {"clean_type": value_json.next_scheduled_clean_type} | tojson }}'}),
+            ("schedule_summary", "Schedule", {"icon": "mdi:calendar-sync"}),
+        ):
+            topic = f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_{key}/config"
+            if not has_schedule:
+                await self._publish(topic, "", retain=True)
+                continue
+            await self._publish(
+                topic,
+                {
+                    "name": name,
+                    "unique_id": f"{uid}_{key}",
+                    "object_id": f"{slug}_{key}",
+                    "state_topic": f"{self._prefix}/{dsn}/attributes",
+                    "value_template": f"{{{{ value_json.{key} }}}}",
+                    **extra,
+                    **self._availability(dsn),
+                    "device": device.device_info,
+                },
+                retain=True,
+            )
 
         # Lifetime statistics and clean progress (numbers)
         for key, name, unit, device_class, state_class, icon in (

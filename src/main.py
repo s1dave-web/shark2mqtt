@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import time
+from datetime import datetime
 import signal
 
 from typing import Any
@@ -18,6 +19,7 @@ from .ayla_api import AylaApi, MardData, debug_dump_mard_structure, parse_mard
 from .config import Settings
 from .exc import SharkAuthError
 from .map_render import render_map_svg
+from .schedule import seconds_until_fast_poll
 from .map_render_app import cleaning_phase, live_pose, parse_carpet, render_app_svg
 from .mqtt_client import MqttClient
 from .shark_auth import SharkAuth
@@ -137,6 +139,22 @@ async def _fetch_carpet(api: SkegoxApi, device: SharkVacuum) -> dict[str, Any] |
         return None
     logger.debug("Carpet map for %s: %s", device.product_name, "found" if carpet else "none")
     return carpet
+
+
+def _seconds_until_schedule_window(devices: Any) -> float | None:
+    """0 if any robot is in a scheduled start's fast-poll window, else the
+    seconds until the next window opens (None without schedules)."""
+    best = None
+    for device in devices:
+        entries = getattr(device, "scheduled_cleans", None)
+        if not entries:
+            continue
+        tz = device.time_zone
+        now = datetime.now(tz).astimezone(tz)
+        wait = seconds_until_fast_poll(entries, now)
+        if wait is not None and (best is None or wait < best):
+            best = wait
+    return best
 
 
 class PositionLog:
@@ -299,6 +317,7 @@ async def poll_loop(
     map_carpets: dict[str, dict[str, Any] | None] = {}
     was_docked: dict[str, bool] = {}
     position_log = PositionLog() if config.map_log_position else None
+    in_schedule_window = False
 
     while True:
         any_active = False
@@ -435,6 +454,19 @@ async def poll_loop(
             await mqtt.publish_unavailable(list(devices_map.values()))
 
         interval = config.poll_interval_active if any_active else config.poll_interval
+        if not any_active:
+            # Scheduled cleans start on the robot without any command from
+            # us, so poll quickly around each scheduled start (and wake up
+            # in time for the next one) instead of noticing minutes late.
+            wait = _seconds_until_schedule_window(devices_map.values())
+            if wait is not None:
+                if wait == 0:
+                    if not in_schedule_window:
+                        logger.info("Scheduled clean due: polling every %ss", config.poll_interval_active)
+                    interval = config.poll_interval_active
+                else:
+                    interval = min(interval, max(1.0, wait))
+                in_schedule_window = wait == 0
         try:
             await asyncio.wait_for(command_event.wait(), timeout=interval)
             command_event.clear()

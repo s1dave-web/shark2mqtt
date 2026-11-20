@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 import logging
 from typing import Any
 
+from .schedule import ScheduledClean, next_start, parse_schedule, robot_tz
+from .schedule import summary as schedule_summary
 from .const import (
     ERROR_CODES,
     OPERATING_MODE_TO_HA_STATE,
@@ -648,6 +651,20 @@ class SharkVacuum:
         return found or None
 
     @property
+    def scheduled_cleans(self) -> list[ScheduledClean]:
+        """Enabled schedule entries (see schedule.py)."""
+        return parse_schedule(self.schedule)
+
+    @property
+    def time_zone(self) -> Any:
+        """The robot's time zone (schedule times are local to it), or None."""
+        return robot_tz(self._get_prop("GET_TimeZoneName"))
+
+    def next_scheduled_clean(self, now: datetime | None = None) -> tuple[datetime, ScheduledClean] | None:
+        now = now or datetime.now(self.time_zone).astimezone(self.time_zone)
+        return next_start(self.scheduled_cleans, now)
+
+    @property
     def schedule(self) -> dict[str, Any] | None:
         val = self._get_prop(PROP_GET_SCHEDULE)
         return val if isinstance(val, dict) and val else None
@@ -721,6 +738,10 @@ class SharkVacuum:
             attrs["raw_settings"] = self.raw_settings
         if self.schedule:
             attrs["schedule"] = self.schedule
+            nxt = self.next_scheduled_clean()
+            attrs["next_scheduled_clean"] = nxt[0].isoformat() if nxt else None
+            attrs["next_scheduled_clean_type"] = nxt[1].clean_type if nxt else None
+            attrs["schedule_summary"] = schedule_summary(self.scheduled_cleans)
         return attrs
 
     @property
