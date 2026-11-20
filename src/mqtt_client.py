@@ -323,7 +323,7 @@ class MqttClient:
         await self._publish(
             f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_error/config",
             {
-                "name": "Error",
+                "name": "Error alert",
                 "unique_id": f"{uid}_error",
                 "object_id": f"{slug}_error",
                 "state_topic": f"{self._prefix}/{dsn}/attributes",
@@ -358,6 +358,26 @@ class MqttClient:
             retain=True,
         )
 
+        # Warning text sensor: the warning code in words, so an unexplained
+        # "Problem" on the Warning alert at least says which warning it is
+        await self._publish(
+            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_warning_text/config",
+            {
+                "name": "Warning",
+                "unique_id": f"{uid}_warning_text",
+                "object_id": f"{slug}_warning_text",
+                "state_topic": f"{self._prefix}/{dsn}/attributes",
+                "value_template": "{{ value_json.warning_text }}",
+                "entity_category": "diagnostic",
+                "icon": "mdi:alert-outline",
+                "availability_topic": f"{self._prefix}/{dsn}/available",
+                "payload_available": "online",
+                "payload_not_available": "offline",
+                "device": device.device_info,
+            },
+            retain=True,
+        )
+
         # Emptying bin binary sensor (self-empty dock actively evacuating)
         await self._publish(
             f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_evacuating/config",
@@ -382,7 +402,7 @@ class MqttClient:
         await self._publish(
             f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_warning/config",
             {
-                "name": "Warning",
+                "name": "Warning alert",
                 "unique_id": f"{uid}_warning",
                 "object_id": f"{slug}_warning",
                 "state_topic": f"{self._prefix}/{dsn}/attributes",
@@ -564,13 +584,15 @@ class MqttClient:
                 retain=True,
             )
 
-            # Deep clean button (wet/dry models only): dry pass on carpet
-            # areas, then wet pass on hard floors.
+            # Whole-home vacuum-then-mop button (wet/dry models only): dry
+            # pass on carpet, then wet pass on hard floor (operating mode 8,
+            # "cleantype": "deep" in the Shark app's schedules). Keeps the
+            # "deep" IDs so existing entities and automations carry on.
             if device.has_wet_dry:
                 await self._publish(
                     f"{HA_DISCOVERY_PREFIX}/button/{uid}_deep/config",
                     {
-                        "name": "Deep",
+                        "name": "Whole Home Clean (Vacuum & Mop)",
                         "unique_id": f"{uid}_deep",
                         "object_id": f"{slug}_deep",
                         "command_topic": f"{self._prefix}/{dsn}/send_command",

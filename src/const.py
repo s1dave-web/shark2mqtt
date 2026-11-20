@@ -117,6 +117,11 @@ PROP_GET_DEVICE_MODEL_NUMBER = "GET_Device_Model_Number"
 PROP_GET_ROBOT_FIRMWARE_VERSION = "GET_Robot_Firmware_Version"
 PROP_GET_FAN_JET_SETTING = "GET_FanJetSetting"
 PROP_GET_WARNING_CODE = "GET_Warning_Code"
+
+# Warning_Code meanings. Shark doesn't document these and they don't appear to
+# share the ERROR_CODES numbering; add codes here once confirmed on a robot.
+# Unknown codes are shown as "Code <n>".
+WARNING_CODES: dict[int, str] = {}
 PROP_GET_EVACUATING = "GET_Evacuating"
 PROP_GET_EVACUATE = "GET_evacuate"
 PROP_GET_EVACUATE_RESUME_STATUS = "GET_evacuate_resume_status"

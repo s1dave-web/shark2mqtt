@@ -117,3 +117,31 @@ async def test_discovery_republishes_when_new_data_appears(mock_config):
     assert client._publish.await_count == first
     await client.publish_discovery(vacuum(MopPlateAttached=True))  # mop pad now known
     assert client._publish.await_count > first
+
+
+@pytest.mark.parametrize("code, text", [(0, "None"), (8, "Code 8")])
+def test_warning_text_names_the_code(code, text):
+    assert vacuum(Warning_Code=code).warning_text == text
+
+
+def test_known_warning_codes_get_their_meaning(monkeypatch):
+    monkeypatch.setitem(__import__("src.const", fromlist=["WARNING_CODES"]).WARNING_CODES, 99, "Test warning")
+    assert vacuum(Warning_Code=99).warning_text == "Test warning"
+
+
+@pytest.mark.asyncio
+async def test_alert_and_button_names(mock_config):
+    from tests.test_shark_device import make_wet_dry_vacuum
+
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    dev = make_wet_dry_vacuum()
+    dev.rooms = ["Lounge"]  # the clean-mode controls are published with rooms
+    await client.publish_discovery(dev)
+    calls = {c.args[0].rsplit("/", 2)[-2]: c.args[1] for c in client._publish.call_args_list}
+    names = {k.split("_", 2)[-1]: v["name"] for k, v in calls.items() if isinstance(v, dict) and "name" in v}
+    assert names["error"] == "Error alert"
+    assert names["warning"] == "Warning alert"
+    assert names["warning_text"] == "Warning"
+    assert names["deep"] == "Whole Home Clean (Vacuum & Mop)"
+    assert calls[next(k for k in calls if k.endswith("_deep"))]["payload_press"] == "vacuum_and_mop"

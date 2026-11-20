@@ -34,6 +34,7 @@ from .const import (
     PROP_GET_TOTAL_STATISTICS,
     PROP_GET_WATER_TANK_EMPTY,
     PROP_GET_WATER_TANK_INSTALLED,
+    WARNING_CODES,
     PROP_GET_RECOMMEND_RANDR,
     PROP_GET_REPLACE_BATTERY,
     PROP_GET_ROBOT_FIRMWARE_VERSION,
@@ -471,6 +472,14 @@ class SharkVacuum:
         return self._get_int_prop(PROP_GET_WARNING_CODE)
 
     @property
+    def warning_text(self) -> str:
+        """The warning in words: "None", a known meaning, or "Code <n>"."""
+        code = self.warning_code
+        if not code:
+            return "None"
+        return WARNING_CODES.get(code, f"Code {code}")
+
+    @property
     def extended_error_code(self) -> str:
         return str(self._get_prop(PROP_GET_EXTENDED_ERROR_CODE, "") or "")
 
@@ -630,6 +639,7 @@ class SharkVacuum:
             "dock_error_code": self.dock_error_code,
             "dock_knob_status": self.dock_knob_status,
             "warning_code": self.warning_code,
+            "warning_text": self.warning_text,
             "extended_error_code": self.extended_error_code,
             "run_time_cumulative": self.run_time_cumulative,
             "replace_battery": self.replace_battery,
