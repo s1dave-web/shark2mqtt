@@ -20,7 +20,7 @@ from .config import Settings
 from .exc import SharkAuthError
 from .map_render import render_map_svg
 from .schedule import seconds_until_fast_poll
-from .map_render_app import cleaning_phase, live_pose, parse_carpet, render_app_svg
+from .map_render_app import cleaning_phase, live_pose, parse_carpet, parse_map, render_app_svg
 from .mqtt_client import MqttClient
 from .shark_auth import SharkAuth
 from .shark_device import SharkVacuum
@@ -249,6 +249,27 @@ async def _publish_floor_plan(
         logger.warning("Could not publish floor plan for %s", device.product_name, exc_info=True)
 
 
+_dock_cache: dict[str, tuple[int, tuple[float, float] | None]] = {}
+
+
+def _dock_position(dsn: str, mard: MardData | None) -> tuple[float, float] | None:
+    """The dock's (x, y) in metres from an app-format MARD, parsed once per file."""
+    if mard is None or not isinstance(mard.raw, bytes):
+        return None
+    cached = _dock_cache.get(dsn)
+    if cached and cached[0] == id(mard.raw):
+        return cached[1]
+    pos = None
+    try:
+        m = parse_map(json.loads(mard.raw.decode("utf-8")))
+        if m and m.get("dock"):
+            pos = (m["dock"][0], m["dock"][1])
+    except Exception:  # not app-format JSON: no dock position
+        logger.debug("No dock position in MARD for %s", dsn, exc_info=True)
+    _dock_cache[dsn] = (id(mard.raw), pos)
+    return pos
+
+
 def _ayla_snd(device: SharkVacuum) -> str:
     """The skegox device ID an Ayla robot migrated to, from its battery serial.
 
@@ -393,6 +414,8 @@ async def poll_loop(
                     if device.dsn not in map_carpets or (docked_now and was_docked.get(device.dsn) is False):
                         map_carpets[device.dsn] = await _fetch_carpet(api, device)
                     was_docked[device.dsn] = docked_now
+                device.dock_position = _dock_position(
+                    device.dsn, skegox_mard if skegox_mard.rooms else ayla)
                 await _publish_floor_plan(
                     mqtt, config, device,
                     skegox_mard if skegox_mard.rooms else ayla, rendered_maps,

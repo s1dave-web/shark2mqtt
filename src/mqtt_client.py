@@ -563,7 +563,8 @@ class MqttClient:
             ("mop_pad", "Mop pad", ["Attached", "Removed"], "mdi:water-outline", False),
             ("robot_water_tank", "Robot water tank", ["OK", "Empty", "Removed"], "mdi:cup-water", False),
             ("cleaning_phase", "Cleaning phase",
-             ["Docked", "Vacuuming", "Mopping", "Cleaning", "Returning", "Paused", "Idle", "Error"],
+             ["Docked", "Vacuuming", "Mopping", "Cleaning", "Returning", "Washing mop pad", "Paused",
+              "Idle", "Error"],
              "mdi:robot-vacuum", False),
         ):
             await self._publish_text_sensor(device, key, name, options, icon,

@@ -316,3 +316,24 @@ async def test_find_robot_button(mock_config):
     cfg = next(c.args[1] for c in client._publish.call_args_list if c.args[0].endswith("_locate/config"))
     assert (cfg["name"], cfg["payload_press"]) == ("Find robot", "locate")
     assert cfg["command_topic"].endswith("/command")
+
+
+RETURNING_WITH_MOP = dict(operating_mode=3, docked=0, MopPlateAttached=True, WaterTankInstalled=True)
+
+
+@pytest.mark.parametrize("props, pos, expected", [
+    (RETURNING_WITH_MOP, (-0.25, 0.12), "Washing mop pad"),   # parked by the dock after mopping
+    (RETURNING_WITH_MOP, (-3.0, 2.0), "Returning"),           # still on its way
+    (dict(RETURNING_WITH_MOP, MopPlateAttached=False), (-0.25, 0.12), "Returning"),  # vacuum-only return
+])
+def test_washing_mop_pad_phase(props, pos, expected):
+    v = vacuum(**props)
+    v.dock_position = (-0.55, 0.05)
+    v._properties["GET_LiveLocation"] = {"x_coord": pos[0], "y_coord": pos[1], "theta": 0}
+    assert v.cleaning_phase == expected
+
+
+def test_no_washing_phase_without_a_dock_position():
+    v = vacuum(**RETURNING_WITH_MOP)
+    v._properties["GET_LiveLocation"] = {"x_coord": 0, "y_coord": 0, "theta": 0}
+    assert v.cleaning_phase == "Returning"

@@ -365,3 +365,18 @@ async def test_room_clean_redraws_with_only_that_room_active():
     await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, None)
     assert mqtt.publish_map.await_count == 2
     assert "#e2e2e8" in mqtt.publish_map.await_args.args[1]   # Lounge greyed out
+
+
+def test_dock_position_is_read_once_per_map_file():
+    import glob
+
+    from src.ayla_api import MardData
+    from src.main import _dock_position
+
+    path = glob.glob("/home/claude/dump/shark_dump_docked/*MARD*")
+    if not path:
+        pytest.skip("no MARD capture")
+    mard = MardData(raw=open(path[0], "rb").read(), rooms=[], floor_id="", name_map={})
+    x, y = _dock_position("SND1", mard)
+    assert (round(x, 2), round(y, 2)) == (-0.55, 0.05)
+    assert _dock_position("SND1", None) is None

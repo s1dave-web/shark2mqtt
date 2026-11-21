@@ -50,6 +50,10 @@ from .const import (
     PROP_GET_WARNING_CODE,
 )
 
+# How close to the dock (metres) a "returning" robot with its mop module
+# on counts as having its pad washed.
+WASH_RADIUS = 0.9
+
 logger = logging.getLogger(__name__)
 
 
@@ -69,6 +73,9 @@ class SharkVacuum:
         self.has_areas_v3: bool = False
         self.api_backend: str = "ayla"
         self.room_name_map: dict[str, str] = {}
+        # Dock (x, y) in metres from the map, set by the poll loop; used to
+        # tell "washing the mop pad at the dock" from "returning".
+        self.dock_position: tuple[float, float] | None = None
         # AreasToClean_V3 as (value, updatedAt) from the shadow's reported and
         # desired sides, to work out which rooms the current clean covers.
         self._areas_reported: tuple[Any, str] | None = None
@@ -571,8 +578,11 @@ class SharkVacuum:
     @property
     def cleaning_phase(self) -> str:
         """What the robot is doing, in words: Docked, Vacuuming, Mopping,
-        Cleaning (phase unknown), Returning, Paused, Idle or Error."""
+        Cleaning (phase unknown), Returning, Washing mop pad, Paused, Idle
+        or Error."""
         state = self.ha_state
+        if state == "returning" and self.washing_mop_pad:
+            return "Washing mop pad"
         if state != "cleaning":
             return {"docked": "Docked", "returning": "Returning", "paused": "Paused",
                     "error": "Error"}.get(state, "Idle")
@@ -588,6 +598,22 @@ class SharkVacuum:
             if params.get("Dry"):
                 return "Vacuuming"
         return "Cleaning"
+
+    @property
+    def washing_mop_pad(self) -> bool:
+        """After a mop, the robot reports "returning" while it sits at the
+        dock for a few minutes having its pad washed (RV3023XEUK). Read that
+        as washing when it's within WASH_RADIUS of the dock with the mop
+        module on (a vacuum-only return leaves the module at the dock)."""
+        if self.dock_position is None or self.mop_pad != "Attached":
+            return False
+        from .map_render_app import live_pose  # noqa: PLC0415 (avoid import cycle)
+
+        pose = live_pose(self.live_location)
+        if pose is None:
+            return False
+        dx, dy = pose[0] - self.dock_position[0], pose[1] - self.dock_position[1]
+        return (dx * dx + dy * dy) ** 0.5 <= WASH_RADIUS
 
     def _total_stat(self, key: str) -> float | None:
         stats = self._properties.get(PROP_GET_TOTAL_STATISTICS)
