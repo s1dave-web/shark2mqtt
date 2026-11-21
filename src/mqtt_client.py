@@ -391,18 +391,20 @@ class MqttClient:
             retain=True,
         )
 
-        # Warning text sensor: the warning code in words ("No warning",
-        # a known meaning, or "Code N")
+        # Status code: the robot's Warning_Code, which reads like a "last
+        # robot message" (it changes during normal cleans), in words where
+        # known, else "Code N". Replaces the old "Warning" sensor.
+        await self._publish(f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_warning_text/config", "", retain=True)
         await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_warning_text/config",
+            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_status_code/config",
             {
-                "name": "Warning",
-                "unique_id": f"{uid}_warning_text",
-                "object_id": f"{slug}_warning_text",
+                "name": "Status code",
+                "unique_id": f"{uid}_status_code",
+                "object_id": f"{slug}_status_code",
                 "state_topic": f"{self._prefix}/{dsn}/attributes",
                 "value_template": "{{ value_json.warning_text }}",
                 "entity_category": "diagnostic",
-                "icon": "mdi:alert-outline",
+                "icon": "mdi:message-badge-outline",
                 "availability_topic": f"{self._prefix}/{dsn}/available",
                 "payload_available": "online",
                 "payload_not_available": "offline",

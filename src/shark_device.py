@@ -497,13 +497,13 @@ class SharkVacuum:
 
     @property
     def warning_text(self) -> str:
-        """The warning in words: "No warning", a known meaning, or "Code <n>".
+        """The robot's status code in words: "No code", a known meaning, or "Code <n>".
 
         (Not "None": HA's MQTT sensor reads that payload as unknown.)
         """
         code = self.warning_code
         if not code:
-            return "No warning"
+            return "No code"
         return WARNING_CODES.get(code, f"Code {code}")
 
     @property

@@ -146,7 +146,7 @@ async def test_discovery_republishes_when_new_data_appears(mock_config):
     assert client._publish.await_count > first
 
 
-@pytest.mark.parametrize("code, text", [(0, "No warning"), (8, "Code 8")])
+@pytest.mark.parametrize("code, text", [(0, "No code"), (8, "Code 8"), (20, "Find robot")])
 def test_warning_text_names_the_code(code, text):
     assert vacuum(Warning_Code=code).warning_text == text
 
@@ -169,7 +169,7 @@ async def test_alert_and_button_names(mock_config):
     names = {k.split("_", 2)[-1]: v["name"] for k, v in calls.items() if isinstance(v, dict) and "name" in v}
     assert calls[next(k for k in calls if k.endswith("_error"))] == ""  # alert retracted
     assert calls[next(k for k in calls if k.endswith("_warning"))] == ""  # alert retracted
-    assert names["warning_text"] == "Warning"
+    assert names["status_code"] == "Status code"
     assert names["clean_all_areas"] == "Clean All Areas"
     deep = calls[next(k for k in calls if k.endswith("_clean_all_areas"))]
     assert (deep["payload_press"], deep["icon"]) == ("clean_all", "mdi:home")

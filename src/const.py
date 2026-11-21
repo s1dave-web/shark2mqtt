@@ -121,7 +121,14 @@ PROP_GET_WARNING_CODE = "GET_Warning_Code"
 # Warning_Code meanings. Shark doesn't document these and they don't appear to
 # share the ERROR_CODES numbering; add codes here once confirmed on a robot.
 # Unknown codes are shown as "Code <n>".
-WARNING_CODES: dict[int, str] = {}
+# Warning_Code readings with a meaning we've matched to what the robot was
+# doing (RV3023XEUK). It's a "last robot message" more than a warning: it
+# changes during normal cleans and stays until the next message. Codes not
+# listed show as "Code <n>".
+WARNING_CODES: dict[int, str] = {
+    20: "Find robot",          # set right after a locate command
+    24: "Mop module attached",  # set as the robot picked its mop module up mid-clean
+}
 
 # Robot settings from the SharkClean app's Settings page, published as HA
 # switches: key -> (property, name, icon). Written as 1/0 to the desired shadow,
