@@ -191,12 +191,11 @@ class PositionLog:
                 if old and pose:
                     moved = f", moved {math.dist(old[:2], pose[:2]):.2f} m"
                 moved += f" after {now - prev[1]:.1f}s"
-            logger.info("Position log [%s]: NEW %s (phase=%s, progress=%s%%%s)", device.product_name, where,
-                        cleaning_phase(device.cleaning_parameters), device.clean_progress, moved)
+            logger.info("Position log [%s]: NEW %s (phase=%s, rooms=%s%s)", device.product_name, where,
+                        cleaning_phase(device.cleaning_parameters), device.cleaning_rooms or "all", moved)
             self._last[device.dsn] = (raw, now, switch)
         else:
-            logger.info("Position log [%s]: same for %.1fs (progress=%s%%)", device.product_name,
-                        now - prev[1], device.clean_progress)
+            logger.info("Position log [%s]: same for %.1fs", device.product_name, now - prev[1])
             self._last[device.dsn] = (prev[0], prev[1], switch)
 
 
@@ -225,8 +224,9 @@ async def _publish_floor_plan(
     # carpet map is refreshed.
     key: Any = mard.raw
     if config.map_style == "app":
+        rooms = device.cleaning_room_ids
         key = (id(mard.raw), docked, phase, tuple(round(v, 1) for v in robot) if robot else None,
-               id(carpet) if carpet else None)
+               id(carpet) if carpet else None, tuple(rooms or ()))
         if rendered.get(device.dsn) == key:
             return
     elif rendered.get(device.dsn) is mard.raw:
@@ -235,7 +235,8 @@ async def _publish_floor_plan(
     try:
         if config.map_style == "app":
             mard_dict = json.loads(mard.raw.decode("utf-8"))
-            svg = render_app_svg(mard_dict, robot=robot, docked=docked, carpet=carpet, phase=phase)
+            svg = render_app_svg(mard_dict, robot=robot, docked=docked, carpet=carpet, phase=phase,
+                                 rooms=device.cleaning_room_ids)
             if svg is None:  # unrecognised map data: fall back to the classic plan
                 svg = render_map_svg(mard.raw, show_scan=config.map_show_scan)
         else:

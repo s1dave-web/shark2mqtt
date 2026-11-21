@@ -32,7 +32,6 @@ from .const import (
     PROP_GET_MOP_PLATE_ATTACHED,
     PROP_GET_OPERATING_MODE,
     PROP_GET_POWER_MODE,
-    PROP_GET_LIVE_PROGRESS,
     PROP_GET_RECHARGE_RESUME,
     PROP_GET_TOTAL_STATISTICS,
     PROP_GET_WATER_TANK_EMPTY,
@@ -69,6 +68,10 @@ class SharkVacuum:
         self.has_areas_v3: bool = False
         self.api_backend: str = "ayla"
         self.room_name_map: dict[str, str] = {}
+        # AreasToClean_V3 as (value, updatedAt) from the shadow's reported and
+        # desired sides, to work out which rooms the current clean covers.
+        self._areas_reported: tuple[Any, str] | None = None
+        self._areas_desired: tuple[Any, str] | None = None
 
     def to_robot_room_names(self, rooms: list[str]) -> list[str]:
         """Reverse-map display names to robot_room_name values for the API.
@@ -127,6 +130,11 @@ class SharkVacuum:
 
         # Detect clean command capability from shadow properties
         vac.has_areas_v3 = "AreasToClean_V3" in reported
+        desired = shadow.get("properties", {}).get("desired", {}) if isinstance(shadow, dict) else {}
+        for side, attr in ((reported, "_areas_reported"), (desired, "_areas_desired")):
+            atc = side.get("AreasToClean_V3") if isinstance(side, dict) else None
+            if isinstance(atc, dict) and "value" in atc:
+                setattr(vac, attr, (atc.get("value"), str(atc.get("updatedAt") or "")))
 
         # Parse room list from Robot_Room_List (format: "FloorID:Room1:Room2:...")
         room_list_raw = reported.get("Robot_Room_List", {})
@@ -609,22 +617,6 @@ class SharkVacuum:
         return self._total_stat("cleanAreaSqft")
 
     @property
-    def clean_progress(self) -> int | None:
-        """Current clean's progress (telemetry live_progress), percent."""
-        prog = self._properties.get(PROP_GET_LIVE_PROGRESS)
-        if isinstance(prog, str):
-            try:
-                prog = json.loads(prog)
-            except json.JSONDecodeError:
-                return None
-        if not isinstance(prog, dict):
-            return None
-        try:
-            return int(prog.get("percent"))
-        except (TypeError, ValueError):
-            return None
-
-    @property
     def settings(self) -> dict[str, str]:
         """App settings as "ON"/"OFF" for the HA switches (only those reported)."""
         out = {}
@@ -649,6 +641,51 @@ class SharkVacuum:
                 "stain_vac_passes", "stain_mop_passes", "stain_mop_init_power")
         found = {k: self._properties[f"GET_{k}"] for k in keys if f"GET_{k}" in self._properties}
         return found or None
+
+    @staticmethod
+    def _area_ids(value: Any) -> list[str] | None:
+        """Room IDs from an AreasToClean_V3 value; None for "*" / unknown."""
+        if isinstance(value, str):
+            if value.strip() in ("", "*"):
+                return None
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                return None
+        if not isinstance(value, dict):
+            return None
+        rooms = (value.get("areas_to_clean") or {}).get("UserRoom")
+        return [str(r) for r in rooms] if isinstance(rooms, list) and rooms else None
+
+    @property
+    def cleaning_room_ids(self) -> list[str] | None:
+        """Robot room IDs (e.g. AZ_4) the current clean covers; None = all.
+
+        The reported side lists the rooms during a room clean and resets to
+        "*" when the clean ends. A room clean's request (desired side) is
+        also used when it is newer than that last reset, in case the robot
+        hasn't echoed it yet. Only meaningful while cleaning.
+        """
+        if self.ha_state not in ("cleaning", "paused", "returning"):
+            return None
+        if self._areas_reported:
+            ids = self._area_ids(self._areas_reported[0])
+            if ids:
+                return ids
+        if self._areas_desired:
+            ids = self._area_ids(self._areas_desired[0])
+            reset_at = self._areas_reported[1] if self._areas_reported else ""
+            if ids and self._areas_desired[1] > reset_at:  # ISO 8601 strings sort by time
+                return ids
+        return None
+
+    @property
+    def cleaning_rooms(self) -> list[str] | None:
+        """Display names of the rooms the current clean covers; None = all."""
+        ids = self.cleaning_room_ids
+        if ids is None:
+            return None
+        return [self.room_name_map.get(i, i) for i in ids]
 
     @property
     def scheduled_cleans(self) -> list[ScheduledClean]:
@@ -725,7 +762,7 @@ class SharkVacuum:
             "total_cleans": self.total_cleans,
             "total_clean_minutes": self.total_clean_minutes,
             "total_clean_area_sqft": self.total_clean_area_sqft,
-            "clean_progress": self.clean_progress,
+            "cleaning_rooms": self.cleaning_rooms,
         })
         if self.rooms:
             attrs["rooms"] = self.rooms

@@ -323,12 +323,11 @@ def _furniture_png(m: dict[str, Any], colour: tuple[int, int, int, int]) -> byte
 THEMES: dict[str, dict[str, Any]] = {
     "idle": {"label": "#7a1ff0", "line": "#7a1ff0", "fill": "#ddccf7"},
     "vacuum": {"label": "#7a1ff0", "line": "#7a1ff0",
-               "active": "#ddccf7", "active_dot": "#8a3cf2",
-               "inactive": "#f1f0f5", "inactive_dot": None},
+               "active": "#ddccf7", "active_dot": "#8a3cf2", "inactive": "#f1f0f5"},
     "mop": {"label": "#0f86b0", "line": "#3fd3c6",
-            "active": "#c8f5ef", "active_dot": None,
-            "inactive": "#ececef", "inactive_dot": "#b5b5bb"},
+            "active": "#c8f5ef", "active_dot": None, "inactive": "#ececef"},
 }
+INACTIVE_CARPET_DOT = "#b5b5bb"  # carpet not being cleaned: grey dots, as in the app
 CARPET_PX = 6            # PNG pixels per grid cell
 DOT_EVERY = 7            # px between dots (~7 cm at 6 cm cells)
 
@@ -347,16 +346,21 @@ def _regions(m: dict[str, Any], carpet: dict[str, Any]) -> tuple[list[list[bool]
         return carpet["_regions"]
     w, h, res, ox, oy = carpet["w"], carpet["h"], carpet["res"], carpet["ox"], carpet["oy"]
     polys = [r["pts"] for r in m["rooms"]]
-    rug, hard = [], []
+    rug, hard, owner = [], [], []
     for y in range(h):
-        rr, hr = [], []
+        rr, hr, orow = [], [], []
         for x in range(w):
-            inside = any(_inside(ox + (x + 0.5) * res, oy + (y + 0.5) * res, p) for p in polys)
+            px, py = ox + (x + 0.5) * res, oy + (y + 0.5) * res
+            room = next((i for i, p in enumerate(polys) if _inside(px, py, p)), -1)
+            inside = room >= 0
             c = carpet["mask"][y][x]
             rr.append(inside and c)
             hr.append(inside and not c)
+            orow.append(room)
         rug.append(rr)
         hard.append(hr)
+        owner.append(orow)
+    carpet["_owner"] = owner  # room index per cell (-1 outside), for room cleans
     # specks under ~0.1 m2 read as noise, not floor to clean
     rug, hard = _drop_specks(rug, 25), _drop_specks(hard, 25)
     carpet["_regions_key"], carpet["_regions"] = key, (rug, hard)
@@ -455,7 +459,8 @@ def cleaning_phase(params: Any) -> str | None:
 
 def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | None = None,
                    docked: bool = False, cleaning: bool | None = None,
-                   carpet: dict[str, Any] | None = None, phase: str | None = None) -> str | None:
+                   carpet: dict[str, Any] | None = None, phase: str | None = None,
+                   rooms: list[str] | None = None) -> str | None:
     """SVG floor plan in the app's style.
 
     ``robot`` is the live pose (x, y, heading) in metres; when ``docked`` (or
@@ -464,6 +469,8 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
     ``phase``: "vacuum" (carpet first: carpet lavender and dotted, outlined in
     purple) or "mop" (hard floor mint, outlined in teal; carpet grey and
     dotted). Without carpet data the whole of each room is the active area.
+    ``rooms`` (robot room IDs, e.g. ["AZ_3"]) limits a cleaning view to the
+    rooms in a room clean: the rest are drawn inactive with plain labels.
     """
     try:
         m = parse_map(mard)
@@ -513,30 +520,44 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
         out.append(f'<polygon points="{poly(r["pts"])}" fill="{HALO}" stroke="{HALO}" '
                    f'stroke-width="{halo_px:.0f}" stroke-linejoin="round"/>')
 
+    # rooms in this clean (all of them unless it's a room clean)
+    ids = {r["id"] for r in m["rooms"]}
+    picked = set(rooms or ()) & ids if view != "idle" else set()
+    in_clean = [r for r in m["rooms"] if not picked or r["id"] in picked]
     outline = None  # SVG for the active area's edge, drawn after furniture
     if view == "idle" or not carpet:
         # whole rooms are one area
-        fill = theme["fill"] if view == "idle" else theme["active"]
         for r in m["rooms"]:
+            fill = theme["fill"] if view == "idle" else theme["active"] if r in in_clean else theme["inactive"]
             out.append(f'<polygon points="{poly(r["pts"])}" fill="{fill}"/>')
         if view != "idle" and theme["active_dot"]:
             dot = 0.09 * k
             out.append(f'<defs><pattern id="dots" width="{dot:.1f}" height="{dot:.1f}" '
                        f'patternUnits="userSpaceOnUse"><circle cx="{dot / 2:.1f}" cy="{dot / 2:.1f}" '
                        f'r="{dot * 0.16:.1f}" fill="{theme["active_dot"]}"/></pattern></defs>')
-            for r in m["rooms"]:
+            for r in in_clean:
                 out.append(f'<polygon points="{poly(r["pts"])}" fill="url(#dots)"/>')
         outline = "".join(f'<polygon points="{poly(r["pts"])}" fill="none" stroke="{theme["line"]}" '
-                          f'stroke-width="3" stroke-linejoin="round"/>' for r in m["rooms"])
+                          f'stroke-width="3" stroke-linejoin="round"/>'
+                          for r in (m["rooms"] if view == "idle" else in_clean))
     else:
         rug, hard = _regions(m, carpet)
-        active, inactive = (rug, hard) if view == "vacuum" else (hard, rug)
+        active = rug if view == "vacuum" else hard
+        if picked:
+            # only the picked rooms' share of the active area is being cleaned
+            owner = carpet["_owner"]
+            keep = {i for i, r in enumerate(m["rooms"]) if r["id"] in picked}
+            active = [[a and owner[y][x] in keep for x, a in enumerate(row)] for y, row in enumerate(active)]
+        # everything else: carpet pale with grey dots, hard floor plain
+        idle_rug = [[c and not a for c, a in zip(crow, arow)] for crow, arow in zip(rug, active)]
+        idle_hard = [[f and not a for f, a in zip(frow, arow)] for frow, arow in zip(hard, active)]
         gx, gy = X(carpet["ox"]), Y(carpet["oy"] + carpet["h"] * carpet["res"])
         gw, gh = carpet["w"] * carpet["res"] * k, carpet["h"] * carpet["res"] * k
         cache = carpet.setdefault("_png", {})
-        for name, mask, fill, dot in (("inactive", inactive, theme["inactive"], theme["inactive_dot"]),
+        for name, mask, fill, dot in (("idle_hard", idle_hard, theme["inactive"], None),
+                                      ("idle_rug", idle_rug, theme["inactive"], INACTIVE_CARPET_DOT),
                                       ("active", active, theme["active"], theme["active_dot"])):
-            ck = (view, name, carpet.get("_regions_key"))
+            ck = (view, name, carpet.get("_regions_key"), tuple(sorted(picked)))
             if ck not in cache:
                 cache[ck] = _region_png(mask, fill, dot)
             out.append(f'<image href="data:image/png;base64,{cache[ck]}" x="{gx:.1f}" y="{gy:.1f}" '
@@ -563,10 +584,14 @@ def render_app_svg(mard: dict[str, Any], robot: tuple[float, float, float] | Non
         cx, cy = X((min(rx) + max(rx)) / 2), Y((min(ry) + max(ry)) / 2)
         tw = len(r["name"]) * fs * 0.58
         ph = fs * 1.6
+        # rooms outside a room clean get the app's plain white label
+        plain = bool(picked) and r["id"] not in picked
+        pill, text = ("#ffffff", "#2d2d32") if plain else (theme["label"], "#ffffff")
         out.append(f'<rect x="{cx - tw / 2 - fs * 0.7:.1f}" y="{cy - ph / 2:.1f}" '
-                   f'width="{tw + fs * 1.4:.1f}" height="{ph:.1f}" rx="{ph / 2:.1f}" fill="{theme["label"]}"/>')
+                   f'width="{tw + fs * 1.4:.1f}" height="{ph:.1f}" rx="{ph / 2:.1f}" fill="{pill}"'
+                   + (' stroke="#e2e2e8" stroke-width="1.5"' if plain else '') + '/>')
         out.append(f'<text x="{cx:.1f}" y="{cy:.1f}" text-anchor="middle" dominant-baseline="central" '
-                   f'font-size="{fs}" font-weight="700" fill="#ffffff">{escape(r["name"])}</text>')
+                   f'font-size="{fs}" font-weight="700" fill="{text}">{escape(r["name"])}</text>')
 
     # dock and robot last, so a room label never hides the robot
     rr = ROBOT_R_M * k

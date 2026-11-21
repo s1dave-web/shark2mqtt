@@ -61,17 +61,44 @@ def test_recharge_and_resume_wording():
 def test_missing_data_reads_as_unknown():
     v = vacuum()
     assert v.mop_pad is None and v.robot_water_tank is None and v.recharge_resume is None
-    assert v.total_cleans is None and v.clean_progress is None
+    assert v.total_cleans is None and v.cleaning_rooms is None
 
 
-def test_lifetime_stats_and_progress():
+def test_lifetime_stats():
     data = make_skegox_device()
     data["shadow"]["properties"]["reported"]["total_statistics"] = {
         "cleanTimeMin": {"value": 73}, "cleanAreaSqft": {"value": 4330}, "cleanCount": {"value": 15}}
-    data["telemetry"]["live_progress"] = {"cleanedSize": 3, "percent": 42, "totalSize": 7}
     v = SharkVacuum.from_skegox(data)
     assert (v.total_cleans, v.total_clean_minutes, v.total_clean_area_sqft) == (15, 73, 4330.0)
-    assert v.clean_progress == 42
+
+
+def _areas_vacuum(reported, rep_at, desired=None, des_at="", cleaning=True):
+    data = make_skegox_device(operating_mode=2 if cleaning else 0)
+    props = data["shadow"]["properties"]
+    props["reported"]["DockedStatus"]["value"] = 0 if cleaning else 1
+    props["reported"]["AreasToClean_V3"] = {"value": reported, "updatedAt": rep_at}
+    if desired is not None:
+        props.setdefault("desired", {})["AreasToClean_V3"] = {"value": desired, "updatedAt": des_at}
+    v = SharkVacuum.from_skegox(data)
+    v.room_name_map = {"AZ_3": "Hallway", "AZ_4": "Kitchen"}
+    return v
+
+
+HALL = '{"areas_to_clean":{"UserRoom":["AZ_3"]},"clean_count":1,"floor_id":"F","cleantype":"deep"}'
+
+
+@pytest.mark.parametrize("kwargs, rooms", [
+    # the robot echoes the room clean on the reported side
+    (dict(reported=HALL, rep_at="2026-11-21T10:30:00Z"), ["Hallway"]),
+    # not echoed yet, but a room clean was requested after the last reset
+    (dict(reported="*", rep_at="2026-11-21T09:00:00Z", desired=HALL, des_at="2026-11-21T10:30:00Z"), ["Hallway"]),
+    # an old room request, older than the last reset: a whole-home clean
+    (dict(reported="*", rep_at="2026-11-21T11:00:00Z", desired=HALL, des_at="2026-11-21T10:30:00Z"), None),
+    # not cleaning: no rooms
+    (dict(reported=HALL, rep_at="2026-11-21T10:30:00Z", cleaning=False), None),
+])
+def test_cleaning_rooms(kwargs, rooms):
+    assert _areas_vacuum(**kwargs).cleaning_rooms == rooms
 
 
 @pytest.mark.asyncio

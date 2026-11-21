@@ -34,7 +34,7 @@ LEVELS = ["Eco", "Normal", "Max"]  # suction power / water flow, as in the app
 READABLE_SENSOR_KEYS = (
     "battery_health", "recharge_resume_suggested", "mop_pad",
     "robot_water_tank", "cleaning_phase", "total_cleans", "total_clean_minutes",
-    "total_clean_area_sqft", "clean_progress",
+    "total_clean_area_sqft",
 )
 
 # HA discovery prefix (standard)
@@ -563,12 +563,15 @@ class MqttClient:
                 retain=True,
             )
 
-        # Lifetime statistics and clean progress (numbers)
+        # Clean progress (live_progress) was always 0, even with the app open
+        # (the app shows no progress either); retract it.
+        await self._publish(f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_clean_progress/config", "", retain=True)
+
+        # Lifetime statistics (numbers)
         for key, name, unit, device_class, state_class, icon in (
             ("total_cleans", "Total cleans", None, None, "total_increasing", "mdi:counter"),
             ("total_clean_minutes", "Total cleaning time", "min", "duration", "total_increasing", "mdi:timer-outline"),
             ("total_clean_area_sqft", "Total area cleaned", "ft²", "area", "total_increasing", "mdi:texture-box"),
-            ("clean_progress", "Clean progress", "%", None, "measurement", "mdi:progress-check"),
         ):
             topic = f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_{key}/config"
             if attrs.get(key) is None:
@@ -582,7 +585,7 @@ class MqttClient:
                 "value_template": f"{{{{ value_json.{key} }}}}",
                 "state_class": state_class,
                 "icon": icon,
-                "entity_category": "diagnostic" if key != "clean_progress" else None,
+                "entity_category": "diagnostic",
                 "availability_topic": f"{self._prefix}/{dsn}/available",
                 "payload_available": "online",
                 "payload_not_available": "offline",

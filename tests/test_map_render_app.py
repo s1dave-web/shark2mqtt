@@ -150,6 +150,7 @@ def _device(state="cleaning", live=None, params='{"Wet":0,"Dry":1}'):
     dev = MagicMock()
     dev.dsn, dev.product_name, dev.ha_state, dev.live_location = "SND1", "Shark", state, live
     dev.cleaning_parameters = params
+    dev.cleaning_room_ids = None
     return dev
 
 
@@ -212,9 +213,10 @@ def test_cleaning_views_follow_the_phase():
     vac = render_app_svg(mard, robot=(-0.5, -0.5, 0.0), carpet=carpet, phase="vacuum")
     mop = render_app_svg(mard, robot=(-0.5, -0.5, 0.0), carpet=carpet, phase="mop")
     idle = render_app_svg(mard, docked=True, carpet=carpet)
-    # cleaning: two region layers + furniture x2, an outline traced along the active area
+    # cleaning: three region layers (hard floor, carpet, active) + furniture x2,
+    # and an outline traced along the active area
     for svg in (vac, mop):
-        assert svg.count("data:image/png") == 4 and '<path d="M' in svg
+        assert svg.count("data:image/png") == 5 and '<path d="M' in svg
         assert 'id="beam"' in svg
     assert 'stroke="#7a1ff0" stroke-width="3" stroke-linecap' in vac and 'fill="#7a1ff0"' in vac
     assert 'stroke="#3fd3c6" stroke-width="3" stroke-linecap' in mop and 'fill="#0f86b0"' in mop
@@ -277,7 +279,7 @@ def test_position_log_reports_changes_and_hold_times(caplog):
 
     caplog.set_level("INFO")
     log, dev = PositionLog(), _device()
-    dev.live_location_switch, dev.clean_progress = 0, 12
+    dev.live_location_switch, dev.cleaning_rooms = 0, None
     for t, x in ((0.0, 1.0), (5.0, 1.0), (10.0, 1.5)):
         dev.live_location = {"x_coord": x, "y_coord": 0, "theta": 0}
         log.log(dev, t)
@@ -287,7 +289,7 @@ def test_position_log_reports_changes_and_hold_times(caplog):
     log.log(dev, 20.0)
     text = caplog.text
     assert "started, live_location_switch=0" in text
-    assert "same for 5.0s (progress=12%)" in text
+    assert "same for 5.0s" in text and "rooms=all" in text
     assert "moved 0.50 m after 10.0s" in text
     assert "live_location_switch 0 -> 1" in text
     assert text.rstrip().endswith("docked")
@@ -337,3 +339,29 @@ def test_robot_is_drawn_above_the_room_labels():
     last_label = svg.rindex(">Kitchen<")
     robot = svg.rindex('<g transform="translate(')
     assert robot > last_label
+
+
+
+def test_room_clean_highlights_only_the_picked_rooms():
+    mard, carpet = make_map(), parse_carpet(make_persistent())
+    svg = render_app_svg(mard, robot=(0.7, -0.5, 0.0), carpet=carpet, phase="mop", rooms=["AZ_2"])
+    # Kitchen (picked) keeps the phase's label; Lounge gets a plain white one
+    assert 'fill="#0f86b0"/>' in svg.split(">Kitchen<")[0].rsplit("<rect", 1)[1] + ">"
+    assert 'fill="#ffffff" stroke="#e2e2e8"' in svg.split(">Lounge<")[0].rsplit("<rect", 1)[1]
+    # unknown room IDs are ignored: everything stays in the clean
+    assert "#e2e2e8" not in render_app_svg(mard, robot=(0.7, -0.5, 0.0), carpet=carpet, phase="mop", rooms=["AZ_9"])
+    # docked view never greys out rooms
+    assert "#e2e2e8" not in render_app_svg(mard, docked=True, carpet=carpet, rooms=["AZ_2"])
+
+
+
+@pytest.mark.asyncio
+async def test_room_clean_redraws_with_only_that_room_active():
+    mqtt, rendered = AsyncMock(), {}
+    mard = parse_mard(json.dumps(make_map()).encode(), "Shark", "SND1", source="test")
+    dev = _device(live={"x_coord": 0.7, "y_coord": -0.5, "theta": 0})
+    await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, None)
+    dev.cleaning_room_ids = ["AZ_2"]
+    await _publish_floor_plan(mqtt, _cfg(), dev, mard, rendered, None)
+    assert mqtt.publish_map.await_count == 2
+    assert "#e2e2e8" in mqtt.publish_map.await_args.args[1]   # Lounge greyed out

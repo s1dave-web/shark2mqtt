@@ -174,7 +174,6 @@ PROP_GET_WATER_TANK_INSTALLED = "GET_WaterTankInstalled"
 PROP_GET_WATER_TANK_EMPTY = "GET_Water_Tank_Empty"
 PROP_GET_RECHARGE_RESUME = "GET_Recharge_Resume"
 PROP_GET_TOTAL_STATISTICS = "GET_total_statistics"
-PROP_GET_LIVE_PROGRESS = "GET_live_progress"
 
 # Write properties (used with POST /datapoints.json)
 PROP_SET_OPERATING_MODE = "SET_Operating_Mode"
