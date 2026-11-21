@@ -227,8 +227,42 @@ def test_settings_read_as_on_off_and_raw_settings_are_kept():
     v = vacuum(**SETTINGS)
     assert v.settings == {"stain_led": "ON", "stain_uv": "OFF", "under_glow": "ON", "button_sounds": "ON",
                           "recharge_resume": "ON", "evacuate_resume": "OFF"}
-    assert v.raw_settings == {"PMLocked": False, "pad_wash_frequency": 0}
+    assert v.raw_settings is None  # PMLocked / pad_wash_frequency are no longer raw
     assert vacuum().settings == {}
+
+
+def test_pad_settings_read_as_app_options():
+    v = vacuum(pad_wash_frequency=30, PadDryDuration=150)
+    assert v.setting_selects == {"pad_wash_frequency": "30 min", "pad_dry_duration": "2.5 hours"}
+    assert v.to_attributes_payload()["settings"]["pad_dry_duration"] == "2.5 hours"
+    # never changed: 0 is the app's default of 2 hours; wash 0 is off
+    assert vacuum(pad_wash_frequency=0, PadDryDuration=0).setting_selects == {
+        "pad_wash_frequency": "Off", "pad_dry_duration": "2 hours"}
+    assert vacuum().setting_selects == {}
+
+
+def test_do_not_disturb_reads_as_times_or_off():
+    on = {"id": {"value": 0}, "modifier": {"value": 130},
+          "startTimeMin": {"value": 1320}, "endTimeMin": {"value": 420}}
+    off = {"id": {"value": 0}, "modifier": {"value": 0},
+           "startTimeMin": {"value": 0}, "endTimeMin": {"value": 0}}
+    assert vacuum(dnd_info=on).do_not_disturb == "22:00–07:00"
+    assert vacuum(dnd_info=off).do_not_disturb == "Off"
+    assert vacuum().do_not_disturb is None
+
+
+@pytest.mark.asyncio
+async def test_pad_selects_and_dnd_sensor_published(mock_config):
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    await client.publish_discovery(vacuum(pad_wash_frequency=15, dnd_info={"modifier": {"value": 0}}))
+    calls = {c.args[0]: c.args[1] for c in client._publish.call_args_list}
+    wash = calls["homeassistant/select/shark2mqtt_DSN123_pad_wash_frequency/config"]
+    assert wash["options"] == ["Off", "15 min", "30 min", "45 min", "1 hour"]
+    assert wash["command_topic"] == "shark2mqtt/DSN123/setting/pad_wash_frequency"
+    assert calls["homeassistant/select/shark2mqtt_DSN123_pad_dry_duration/config"] == ""  # not reported
+    dnd = calls["homeassistant/sensor/shark2mqtt_DSN123_do_not_disturb/config"]
+    assert dnd["name"] == "Do not disturb" and "device_class" not in dnd
 
 
 @pytest.mark.asyncio

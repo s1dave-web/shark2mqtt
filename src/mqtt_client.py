@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import aiomqtt
 
-from .const import SETTING_SWITCHES
+from .const import SETTING_SELECTS, SETTING_SWITCHES
 from .map_render_app import svg_to_png
 from .shark_device import SharkVacuum
 
@@ -34,7 +34,7 @@ LEVELS = ["Eco", "Normal", "Max"]  # suction power / water flow, as in the app
 READABLE_SENSOR_KEYS = (
     "battery_health", "recharge_resume_suggested", "mop_pad",
     "robot_water_tank", "cleaning_phase", "total_cleans", "total_clean_minutes",
-    "total_clean_area_sqft",
+    "total_clean_area_sqft", "do_not_disturb",
 )
 
 # HA discovery prefix (standard)
@@ -53,7 +53,7 @@ class MqttClient:
         self._clean_modes: dict[str, str] = {}
         self._fan_speed_overrides: dict[str, str] = {}  # device_id -> user-set speed
         self._water_flow_overrides: dict[str, str] = {}  # device_id -> user-set flow level
-        # device_id -> {setting key: "ON"/"OFF"} set from HA, shown until the
+        # device_id -> {setting key: "ON"/"OFF" or select option} set from HA, shown until the
         # robot reports the same value (its shadow can lag a poll or two)
         self._setting_overrides: dict[str, dict[str, str]] = {}
         self._published_rooms: dict[str, set[str]] = {}  # device_id -> room slugs
@@ -170,7 +170,7 @@ class MqttClient:
 
     async def _publish_text_sensor(
         self, device: SharkVacuum, key: str, name: str, options: list[str], icon: str,
-        enabled: bool = True, diagnostic: bool = False,
+        enabled: bool = True, diagnostic: bool = False, enum: bool = True,
     ) -> None:
         """A sensor that reads as words (HA enum), from the attributes payload.
 
@@ -190,14 +190,15 @@ class MqttClient:
             "object_id": f"{slug}_{key}",
             "state_topic": f"{self._prefix}/{dsn}/attributes",
             "value_template": f"{{{{ value_json.{key} }}}}",
-            "device_class": "enum",
-            "options": options,
             "icon": icon,
             "availability_topic": f"{self._prefix}/{dsn}/available",
             "payload_available": "online",
             "payload_not_available": "offline",
             "device": device.device_info,
         }
+        if enum:
+            config["device_class"] = "enum"
+            config["options"] = options
         if diagnostic:
             config["entity_category"] = "diagnostic"
         await self._publish(topic, config, retain=True)
@@ -222,7 +223,7 @@ class MqttClient:
                 # data shows up, so a late value must trigger a re-publish
                 "readable": sorted(k for k in READABLE_SENSOR_KEYS
                                    if device.to_attributes_payload().get(k) is not None),
-                "settings": sorted(device.settings),
+                "settings": sorted([*device.settings, *device.setting_selects]),
                 "has_schedule": bool(device.schedule),
             },
             sort_keys=True,
@@ -491,6 +492,38 @@ class MqttClient:
         # "OK" for everything; retract them)
         for key in ("replace_battery", "recommend_randr"):
             await self._publish(f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_{key}/config", "", retain=True)
+        # Dock settings (pad wash frequency, pad dry duration) as selects
+        reported_selects = device.setting_selects
+        for key, (_prop, name, icon, options, _zero) in SETTING_SELECTS.items():
+            topic = f"{HA_DISCOVERY_PREFIX}/select/{uid}_{key}/config"
+            if key not in reported_selects:
+                await self._publish(topic, "", retain=True)
+                continue
+            await self._publish(
+                topic,
+                {
+                    "name": name,
+                    "unique_id": f"{uid}_{key}",
+                    "object_id": f"{slug}_{key}",
+                    "state_topic": f"{self._prefix}/{dsn}/attributes",
+                    "value_template": f"{{{{ value_json.settings.{key} }}}}",
+                    "command_topic": f"{self._prefix}/{dsn}/setting/{key}",
+                    "options": list(options),
+                    "entity_category": "config",
+                    "icon": icon,
+                    **self._availability(dsn),
+                    "device": device.device_info,
+                },
+                retain=True,
+            )
+
+        # Do Not Disturb, read-only for now ("Off" / "22:00–07:00"): the app
+        # writes it as a packed binary value we haven't decoded
+        await self._publish_text_sensor(
+            device, "do_not_disturb", "Do not disturb", [], "mdi:sleep",
+            enabled=device.do_not_disturb is not None, diagnostic=False, enum=False,
+        )
+
         # the read-only Recharge & resume sensor is now a switch (below)
         await self._publish(f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_recharge_resume/config", "", retain=True)
 
@@ -858,6 +891,12 @@ class MqttClient:
                         logger.info("Setting %s=%s for %s", prop, value, device_id)
                         await command_handler.set_setting(device_id, prop, 1 if value == "ON" else 0)
                         self._setting_overrides.setdefault(device_id, {})[key] = value
+                    elif key in SETTING_SELECTS and payload.strip() in SETTING_SELECTS[key][3]:
+                        prop, options = SETTING_SELECTS[key][0], SETTING_SELECTS[key][3]
+                        option = payload.strip()
+                        logger.info("Setting %s=%s (%s) for %s", prop, options[option], option, device_id)
+                        await command_handler.set_setting(device_id, prop, options[option])
+                        self._setting_overrides.setdefault(device_id, {})[key] = option
                     else:
                         logger.warning("Unknown setting command: %s %r", topic, payload)
                 elif topic.endswith("/clean_all"):

@@ -38,6 +38,7 @@ from .const import (
     PROP_GET_WATER_TANK_INSTALLED,
     DOCK_ERROR_CODES,
     RAW_SETTINGS,
+    SETTING_SELECTS,
     SETTING_SWITCHES,
     WARNING_CODES,
     PROP_GET_RECOMMEND_RANDR,
@@ -627,6 +628,43 @@ class SharkVacuum:
         return out
 
     @property
+    def setting_selects(self) -> dict[str, str]:
+        """Dock settings as their app option names (only those reported)."""
+        out = {}
+        for key, (prop, _name, _icon, options, zero) in SETTING_SELECTS.items():
+            raw = self._properties.get(f"GET_{prop}")
+            try:
+                value = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if value == 0:
+                out[key] = zero
+            else:
+                out[key] = next((o for o, v in options.items() if v == value), f"{value} min")
+        return out
+
+    @property
+    def do_not_disturb(self) -> str | None:
+        """Do Not Disturb as "Off" or "22:00–07:00" (from dnd_info)."""
+        info = self._properties.get("GET_dnd_info")
+        if not isinstance(info, dict):
+            return None
+
+        def num(key: str) -> int:
+            val = info.get(key)
+            if isinstance(val, dict):
+                val = val.get("value")
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                return 0
+
+        if not num("modifier"):
+            return "Off"
+        start, end = num("startTimeMin"), num("endTimeMin")
+        return f"{start // 60:02d}:{start % 60:02d}–{end // 60:02d}:{end % 60:02d}"
+
+    @property
     def raw_settings(self) -> dict[str, Any] | None:
         """Unconfirmed settings, raw (see RAW_SETTINGS)."""
         found = {k: self._properties[f"GET_{k}"] for k in RAW_SETTINGS if f"GET_{k}" in self._properties}
@@ -763,14 +801,15 @@ class SharkVacuum:
             "total_clean_minutes": self.total_clean_minutes,
             "total_clean_area_sqft": self.total_clean_area_sqft,
             "cleaning_rooms": self.cleaning_rooms,
+            "do_not_disturb": self.do_not_disturb,
         })
         if self.rooms:
             attrs["rooms"] = self.rooms
             attrs["floor_id"] = self.floor_id
         if self.stain_settings:
             attrs["stain_settings"] = self.stain_settings
-        if self.settings:
-            attrs["settings"] = self.settings
+        if self.settings or self.setting_selects:
+            attrs["settings"] = {**self.settings, **self.setting_selects}
         if self.raw_settings:
             attrs["raw_settings"] = self.raw_settings
         if self.schedule:

@@ -427,3 +427,28 @@ async def test_unknown_setting_is_ignored():
         [FakeMessage(f"shark2mqtt/{dsn}/setting/factory_reset", "ON")],
         {dsn: _make_wet_dry_device(dsn)}, handler=handler)
     handler.set_setting.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key, payload, prop, value", [
+    ("pad_wash_frequency", "1 hour", "pad_wash_frequency", 60),
+    ("pad_wash_frequency", "Off", "pad_wash_frequency", 0),
+    ("pad_dry_duration", "1.5 hours", "PadDryDuration", 90),
+])
+async def test_setting_select_writes_minutes(key, payload, prop, value):
+    dsn = "DSN123"
+    handler = AsyncMock()
+    await _run_listener_with_messages(
+        [FakeMessage(f"shark2mqtt/{dsn}/setting/{key}", payload)],
+        {dsn: _make_wet_dry_device(dsn)}, handler=handler)
+    handler.set_setting.assert_awaited_once_with(dsn, prop, value)
+
+
+@pytest.mark.asyncio
+async def test_setting_select_ignores_unknown_option():
+    dsn = "DSN123"
+    handler = AsyncMock()
+    await _run_listener_with_messages(
+        [FakeMessage(f"shark2mqtt/{dsn}/setting/pad_dry_duration", "3 hours")],
+        {dsn: _make_wet_dry_device(dsn)}, handler=handler)
+    handler.set_setting.assert_not_awaited()

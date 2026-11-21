@@ -135,11 +135,22 @@ SETTING_SWITCHES: dict[str, tuple[str, str, str]] = {
     "evacuate_resume": ("Evacuate_Resume", "Evacuate and resume", "mdi:delete-restore"),
 }
 
-# Settings whose encoding isn't confirmed yet: exposed raw as an attribute
-# so changes made in the app can be matched to values before adding controls.
-# (Save Power Level -> PMLocked?, Pad wash frequency, Pad dry duration, DND)
-RAW_SETTINGS = ("PMLocked", "pad_wash_frequency", "PadDryDuration", "pad_dry",
-                "DoNotDisturb", "DND_Time_Setting", "dnd_info")
+# Dock settings from the app, published as HA selects:
+# key -> (property, name, icon, {option: value}, option shown for 0).
+# Values are minutes, as confirmed by changing them in the app (RV3023XEUK).
+# PadDryDuration reads 0 until it is first changed; the app shows its
+# default, 2 hours, for that.
+SETTING_SELECTS: dict[str, tuple[str, str, str, dict[str, int], str]] = {
+    "pad_wash_frequency": ("pad_wash_frequency", "Pad wash frequency", "mdi:washing-machine",
+                           {"Off": 0, "15 min": 15, "30 min": 30, "45 min": 45, "1 hour": 60}, "Off"),
+    "pad_dry_duration": ("PadDryDuration", "Pad dry duration", "mdi:fan-clock",
+                         {"1.5 hours": 90, "2 hours": 120, "2.5 hours": 150}, "2 hours"),
+}
+
+# Settings exposed raw as an attribute (pad_dry may say whether the pad
+# dryer is running; the DND properties hold the schedule in other forms).
+# The app's "Save Power Level" changes nothing on the robot: app-only.
+RAW_SETTINGS = ("pad_dry", "DoNotDisturb", "DND_Time_Setting")
 
 # DockErrorCode meanings (base station faults). Undocumented as well; unknown
 # codes are shown as "Code <n>".
