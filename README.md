@@ -2,6 +2,16 @@
 
 Bridge SharkNinja robot vacuums to [Home Assistant](https://www.home-assistant.io/) via MQTT autodiscovery.
 
+> [!IMPORTANT]
+> **This is s1dave-web's fork** of [CamSoper/shark2mqtt](https://github.com/CamSoper/shark2mqtt), tested on an RV3023XEUK. On top of upstream it adds:
+>
+> - an app-style live map (`MAP_STYLE=app`): rooms, carpet, vacuum/mop colours, the rooms being cleaned, the dock and the robot's live position, as an image or camera entity (`MAP_ENTITY=camera`)
+> - readable status sensors (cleaning phase incl. *Washing mop pad*, mop pad, tanks, battery health, status code, dock error) in place of the binary alerts
+> - app settings as switches and selects (stain LED/UV, under glow, button sounds, recharge/evacuate & resume, pad wash frequency, pad dry duration), Do Not Disturb, suction level, Find robot, Clean All Areas
+> - schedule sensors and faster polling around scheduled cleans, lifetime stats
+>
+> Some upstream entities were replaced, so entity IDs differ from upstream. Install it in Home Assistant with the add-on at [s1dave-web/shark2mqtt-addon](https://github.com/s1dave-web/shark2mqtt-addon); the matching dashboard card is [s1dave-web/shark-vacuum-card](https://github.com/s1dave-web/shark-vacuum-card). Releases are tagged `vX.Y.Z-sN` (upstream version + fork release).
+
 > [!NOTE]
 > **EU region support:** Set `SHARK_REGION=eu` to use with EU Shark accounts. Thanks to [@hjennerway](https://github.com/hjennerway) for capturing the EU API traffic that made this possible.
 
