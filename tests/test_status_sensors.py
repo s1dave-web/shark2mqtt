@@ -337,3 +337,10 @@ def test_no_washing_phase_without_a_dock_position():
     v = vacuum(**RETURNING_WITH_MOP)
     v._properties["GET_LiveLocation"] = {"x_coord": 0, "y_coord": 0, "theta": 0}
     assert v.cleaning_phase == "Returning"
+
+
+def test_washing_from_dock_activity_sys_st():
+    v = vacuum(**dict(RETURNING_WITH_MOP, Operating_Mode_Ex='{"operating_mode":3,"sys_st":32}'))
+    assert v.cleaning_phase == "Washing mop pad"
+    v = vacuum(**dict(RETURNING_WITH_MOP, MopPlateAttached=False, Operating_Mode_Ex='{"operating_mode":3,"sys_st":32}'))
+    assert v.cleaning_phase != "Washing mop pad"
