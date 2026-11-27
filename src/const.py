@@ -154,10 +154,10 @@ SETTING_SELECTS: dict[str, tuple[str, str, str, dict[str, int], str]] = {
                          {"1.5 hours": 90, "2 hours": 120, "2.5 hours": 150}, "2 hours"),
 }
 
-# Settings exposed raw as an attribute (pad_dry may say whether the pad
-# dryer is running; the DND properties hold the schedule in other forms).
+# Settings exposed raw as an attribute (the DND properties hold the
+# schedule in forms not decoded yet).
 # The app's "Save Power Level" changes nothing on the robot: app-only.
-RAW_SETTINGS = ("pad_dry", "DoNotDisturb", "DND_Time_Setting")
+RAW_SETTINGS = ("DoNotDisturb", "DND_Time_Setting")
 
 # DockErrorCode meanings (base station faults). Undocumented as well; unknown
 # codes are shown as "Code <n>".

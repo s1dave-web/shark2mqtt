@@ -383,3 +383,36 @@ def test_work_phase_tracking():
     idle = vacuum(Operating_Mode_Ex='{"operating_mode":3,"sys_st":13}')
     assert idle.ha_state == "docked"
     assert _track_work_phase(seen, idle) is None
+
+
+def test_pad_drying_phase_and_finish_time():
+    v = vacuum(pad_dry=120)
+    v._pad_dry_updated = "2026-11-27T15:05:08.000Z"
+    assert v.cleaning_phase == "Drying mop pad"
+    assert v.pad_dry_finishes.isoformat() == "2026-11-27T17:05:08+00:00"
+    assert v.to_attributes_payload()["pad_dry_finishes"] == "2026-11-27T17:05:08+00:00"
+    done = vacuum(pad_dry=0)
+    assert done.cleaning_phase == "Docked" and done.pad_dry_finishes is None
+    assert vacuum(pad_dry=120).pad_dry_finishes is None   # no updatedAt known
+
+
+def test_pad_dry_updated_at_read_from_shadow():
+    from tests.conftest import make_skegox_device
+
+    raw = make_skegox_device(dsn="DSN123", name="Test Shark")
+    raw["shadow"]["properties"]["reported"]["pad_dry"] = {"value": 90, "updatedAt": "2026-11-27T15:05:08.000Z"}
+    v = SharkVacuum.from_skegox(raw)
+    assert v.pad_dry_finishes.isoformat() == "2026-11-27T16:35:08+00:00"
+
+
+@pytest.mark.asyncio
+async def test_pad_dry_finishes_sensor_only_when_reported(mock_config):
+    client = MqttClient(mock_config)
+    client._publish = AsyncMock()
+    await client.publish_discovery(vacuum(pad_dry=0))
+    calls = {c.args[0]: c.args[1] for c in client._publish.call_args_list}
+    assert calls["homeassistant/sensor/shark2mqtt_DSN123_pad_dry_finishes/config"]["device_class"] == "timestamp"
+    client._publish.reset_mock()
+    await client.publish_discovery(vacuum())
+    calls = {c.args[0]: c.args[1] for c in client._publish.call_args_list}
+    assert calls["homeassistant/sensor/shark2mqtt_DSN123_pad_dry_finishes/config"] == ""

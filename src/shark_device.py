@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 from typing import Any
 
@@ -92,6 +92,8 @@ class SharkVacuum:
         # AreasToClean_V3 as (value, updatedAt) from the shadow's reported and
         # desired sides, to work out which rooms the current clean covers.
         self._areas_reported: tuple[Any, str] | None = None
+        # pad_dry's updatedAt: when the dock started drying the pad
+        self._pad_dry_updated: str = ""
         self._areas_desired: tuple[Any, str] | None = None
         # MOP_ROBOTS / NO_MOP_ROBOTS: True/False forces the mop capability
         # gates below; None leaves them to auto-detection.
@@ -158,6 +160,9 @@ class SharkVacuum:
         # Detect clean command capability from shadow properties
         vac.has_areas_v3 = "AreasToClean_V3" in reported
         desired = shadow.get("properties", {}).get("desired", {}) if isinstance(shadow, dict) else {}
+        pad_dry = reported.get("pad_dry") if isinstance(reported, dict) else None
+        if isinstance(pad_dry, dict):
+            vac._pad_dry_updated = str(pad_dry.get("updatedAt") or "")
         for side, attr in ((reported, "_areas_reported"), (desired, "_areas_desired")):
             atc = side.get("AreasToClean_V3") if isinstance(side, dict) else None
             if isinstance(atc, dict) and "value" in atc:
@@ -658,13 +663,15 @@ class SharkVacuum:
     def cleaning_phase(self) -> str:
         """What the robot is doing, in words: Docked, Vacuuming, Mopping,
         Cleaning (phase unknown), Returning, Preparing to mop, Washing mop
-        pad, Paused, Idle or Error."""
+        pad, Drying mop pad, Paused, Idle or Error."""
         state = self.ha_state
         if state in ("returning", "docked"):
             if self.preparing_to_mop:
                 return "Preparing to mop"
             if self.washing_mop_pad:
                 return "Washing mop pad"
+            if state == "docked" and self.pad_drying:
+                return "Drying mop pad"
         if state != "cleaning":
             return {"docked": "Docked", "returning": "Returning", "paused": "Paused",
                     "error": "Error"}.get(state, "Idle")
@@ -680,6 +687,34 @@ class SharkVacuum:
             if params.get("Dry"):
                 return "Vacuuming"
         return "Cleaning"
+
+    @property
+    def _pad_dry_minutes(self) -> int:
+        try:
+            return int(self._properties.get("GET_pad_dry") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @property
+    def reports_pad_dry(self) -> bool:
+        return "GET_pad_dry" in self._properties
+
+    @property
+    def pad_drying(self) -> bool:
+        """The dock is drying the mop pad: pad_dry holds the set drying time
+        (minutes) while it runs and drops back to 0 when it's done."""
+        return self._pad_dry_minutes > 0
+
+    @property
+    def pad_dry_finishes(self) -> datetime | None:
+        """When the pad drying ends: pad_dry's updatedAt plus its minutes."""
+        if not self.pad_drying or not self._pad_dry_updated:
+            return None
+        try:
+            started = datetime.fromisoformat(self._pad_dry_updated.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return started + timedelta(minutes=self._pad_dry_minutes)
 
     @property
     def preparing_to_mop(self) -> bool:
@@ -1005,6 +1040,9 @@ class SharkVacuum:
             attrs["next_scheduled_clean"] = nxt[0].isoformat() if nxt else None
             attrs["next_scheduled_clean_type"] = nxt[1].clean_type if nxt else None
             attrs["schedule_summary"] = schedule_summary(self.scheduled_cleans)
+        if self.reports_pad_dry:
+            finishes = self.pad_dry_finishes
+            attrs["pad_dry_finishes"] = finishes.isoformat() if finishes else None
         # Only on models that report these fields, so other models' attribute
         # sets stay exactly as they were.
         sys_st = self.sys_st

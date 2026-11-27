@@ -225,6 +225,7 @@ class MqttClient:
                                    if device.to_attributes_payload().get(k) is not None),
                 "settings": sorted([*device.settings, *device.setting_selects]),
                 "has_schedule": bool(device.schedule),
+                "pad_dry": device.reports_pad_dry,
                 "has_sys_st": device.sys_st is not None,
                 "has_job": device.job_active is not None,
             },
@@ -565,7 +566,7 @@ class MqttClient:
             ("mop_pad", "Mop pad", ["Attached", "Removed"], "mdi:water-outline", False),
             ("robot_water_tank", "Robot water tank", ["OK", "Empty", "Removed"], "mdi:cup-water", False),
             ("cleaning_phase", "Cleaning phase",
-             ["Docked", "Vacuuming", "Mopping", "Cleaning", "Returning", "Preparing to mop", "Washing mop pad", "Paused",
+             ["Docked", "Vacuuming", "Mopping", "Cleaning", "Returning", "Preparing to mop", "Washing mop pad", "Drying mop pad", "Paused",
               "Idle", "Error"],
              "mdi:robot-vacuum", False),
         ):
@@ -600,6 +601,28 @@ class MqttClient:
                 },
                 retain=True,
             )
+
+        # When the dock finishes drying the mop pad (unknown when not drying);
+        # only for robots that report pad_dry.
+        topic = f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_pad_dry_finishes/config"
+        if device.reports_pad_dry:
+            await self._publish(
+                topic,
+                {
+                    "name": "Pad dry finishes",
+                    "unique_id": f"{uid}_pad_dry_finishes",
+                    "object_id": f"{slug}_pad_dry_finishes",
+                    "state_topic": f"{self._prefix}/{dsn}/attributes",
+                    "value_template": "{{ value_json.pad_dry_finishes }}",
+                    "device_class": "timestamp",
+                    "icon": "mdi:fan-clock",
+                    **self._availability(dsn),
+                    "device": device.device_info,
+                },
+                retain=True,
+            )
+        else:
+            await self._publish(topic, "", retain=True)
 
         # Clean progress (live_progress) was always 0, even with the app open
         # (the app shows no progress either); retract it.
