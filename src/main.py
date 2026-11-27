@@ -23,7 +23,7 @@ from .schedule import seconds_until_fast_poll
 from .map_render_app import cleaning_phase, live_pose, parse_carpet, parse_map, render_app_svg
 from .mqtt_client import MqttClient
 from .shark_auth import SharkAuth
-from .shark_device import SharkVacuum
+from .shark_device import SYS_ST_DOCK_ACTIVITY, SharkVacuum
 from .skegox_api import SkegoxApi
 
 logger = logging.getLogger("shark2mqtt")
@@ -252,6 +252,21 @@ async def _publish_floor_plan(
 _dock_cache: dict[str, tuple[int, tuple[float, float] | None]] = {}
 
 
+def _track_work_phase(seen: dict[str, str], device: SharkVacuum) -> str | None:
+    """Remember the last Vacuuming/Mopping phase of the clean in progress, so
+    a dock stop can be told apart: after vacuuming it's the switch to mopping,
+    after mopping it's the pad wash. Forgotten once the robot is plainly
+    docked (not busy at the dock)."""
+    state = device.ha_state
+    if state == "cleaning":
+        phase = device.cleaning_phase
+        if phase in ("Vacuuming", "Mopping"):
+            seen[device.dsn] = phase
+    elif state == "docked" and device.sys_st is not None and device.sys_st != SYS_ST_DOCK_ACTIVITY:
+        seen.pop(device.dsn, None)
+    return seen.get(device.dsn)
+
+
 def _dock_position(dsn: str, mard: MardData | None) -> tuple[float, float] | None:
     """The dock's (x, y) in metres from an app-format MARD, parsed once per file."""
     if mard is None or not isinstance(mard.raw, bytes):
@@ -361,6 +376,8 @@ async def poll_loop(
     in_schedule_window = False
     # Robots that have reported a real CleaningParameters value this session.
     wet_dry_seen: set[str] = set()
+    # dsn -> last Vacuuming/Mopping phase of the clean in progress
+    work_phases: dict[str, str] = {}
 
     while True:
         any_active = False
@@ -438,6 +455,7 @@ async def poll_loop(
                     was_docked[device.dsn] = docked_now
                 device.dock_position = _dock_position(
                     device.dsn, skegox_mard if skegox_mard.rooms else ayla)
+                device.last_work_phase = _track_work_phase(work_phases, device)
                 await _publish_floor_plan(
                     mqtt, config, device,
                     skegox_mard if skegox_mard.rooms else ayla, rendered_maps,

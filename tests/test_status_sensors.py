@@ -344,3 +344,42 @@ def test_washing_from_dock_activity_sys_st():
     assert v.cleaning_phase == "Washing mop pad"
     v = vacuum(**dict(RETURNING_WITH_MOP, MopPlateAttached=False, Operating_Mode_Ex='{"operating_mode":3,"sys_st":32}'))
     assert v.cleaning_phase != "Washing mop pad"
+
+
+def _at_dock(sys_st, last_phase, mop=True):
+    v = vacuum(**dict(RETURNING_WITH_MOP, MopPlateAttached=mop,
+                      Operating_Mode_Ex=f'{{"operating_mode":3,"sys_st":{sys_st}}}'))
+    v.last_work_phase = last_phase
+    return v.cleaning_phase
+
+
+def test_dock_stop_mid_clean_is_preparing_to_mop():
+    # 27 Nov: vacuumed, docked (sys_st 32) to empty the bin and pick up the mop
+    assert _at_dock(32, "Vacuuming") == "Preparing to mop"
+    assert _at_dock(32, "Vacuuming", mop=False) == "Preparing to mop"
+
+
+def test_dock_stop_after_mopping_is_washing():
+    assert _at_dock(32, "Mopping") == "Washing mop pad"
+    assert _at_dock(32, None) == "Washing mop pad"   # e.g. add-on restarted mid-clean
+
+
+def test_sys_st_robots_are_not_washing_on_the_way_in():
+    # returning (sys_st 7) right next to the dock: not washing yet
+    v = vacuum(**dict(RETURNING_WITH_MOP, Operating_Mode_Ex='{"operating_mode":3,"sys_st":7}'))
+    v.dock_position = (-0.55, 0.05)
+    v._properties["GET_LiveLocation"] = {"x_coord": -0.25, "y_coord": 0.12, "theta": 0}
+    assert v.cleaning_phase == "Returning"
+
+
+def test_work_phase_tracking():
+    from src.main import _track_work_phase
+
+    seen = {}
+    assert _track_work_phase(seen, vacuum(**VACUUMING)) == "Vacuuming"
+    busy = vacuum(**dict(RETURNING_WITH_MOP, Operating_Mode_Ex='{"operating_mode":3,"sys_st":32}'))
+    assert _track_work_phase(seen, busy) == "Vacuuming"   # kept through the dock stop
+    assert _track_work_phase(seen, vacuum(**MOPPING)) == "Mopping"
+    idle = vacuum(Operating_Mode_Ex='{"operating_mode":3,"sys_st":13}')
+    assert idle.ha_state == "docked"
+    assert _track_work_phase(seen, idle) is None

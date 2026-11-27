@@ -85,6 +85,10 @@ class SharkVacuum:
         # Dock (x, y) in metres from the map, set by the poll loop; used to
         # tell "washing the mop pad at the dock" from "returning".
         self.dock_position: tuple[float, float] | None = None
+        # Last Vacuuming/Mopping phase seen in the current clean, set by the
+        # poll loop: a dock stop after vacuuming is the switch to mopping,
+        # one after mopping is the pad wash.
+        self.last_work_phase: str | None = None
         # AreasToClean_V3 as (value, updatedAt) from the shadow's reported and
         # desired sides, to work out which rooms the current clean covers.
         self._areas_reported: tuple[Any, str] | None = None
@@ -653,11 +657,14 @@ class SharkVacuum:
     @property
     def cleaning_phase(self) -> str:
         """What the robot is doing, in words: Docked, Vacuuming, Mopping,
-        Cleaning (phase unknown), Returning, Washing mop pad, Paused, Idle
-        or Error."""
+        Cleaning (phase unknown), Returning, Preparing to mop, Washing mop
+        pad, Paused, Idle or Error."""
         state = self.ha_state
-        if state in ("returning", "docked") and self.washing_mop_pad:
-            return "Washing mop pad"
+        if state in ("returning", "docked"):
+            if self.preparing_to_mop:
+                return "Preparing to mop"
+            if self.washing_mop_pad:
+                return "Washing mop pad"
         if state != "cleaning":
             return {"docked": "Docked", "returning": "Returning", "paused": "Paused",
                     "error": "Error"}.get(state, "Idle")
@@ -675,17 +682,22 @@ class SharkVacuum:
         return "Cleaning"
 
     @property
+    def preparing_to_mop(self) -> bool:
+        """Mid Vacuum + Mop clean: back at the dock after vacuuming, where the
+        dock empties the bin and the robot picks up its mop module."""
+        return self.sys_st == SYS_ST_DOCK_ACTIVITY and self.last_work_phase == "Vacuuming"
+
+    @property
     def washing_mop_pad(self) -> bool:
-        """After a mop, the robot reports "returning" while it sits at the
-        dock for a few minutes having its pad washed (RV3023XEUK). Read that
-        as washing when it's within WASH_RADIUS of the dock with the mop
-        module on (a vacuum-only return leaves the module at the dock)."""
+        """After a mop the robot sits at the dock for several minutes having
+        its pad washed (RV3023XEUK). Models reporting sys_st say "dock
+        activity" (32) then; for others, read it from a "returning" robot
+        within WASH_RADIUS of the dock with the mop module on (a vacuum-only
+        return leaves the module at the dock)."""
         if self.mop_pad != "Attached":
             return False
-        # Models reporting sys_st say "dock activity" (filling, washing); not
-        # while the bin is being emptied.
-        if self.sys_st == SYS_ST_DOCK_ACTIVITY and not self.is_evacuating:
-            return True
+        if self.sys_st is not None:
+            return self.sys_st == SYS_ST_DOCK_ACTIVITY and self.last_work_phase != "Vacuuming"
         if self.ha_state != "returning" or self.dock_position is None:
             return False
         from .map_render_app import live_pose  # noqa: PLC0415 (avoid import cycle)
