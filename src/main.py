@@ -253,16 +253,23 @@ _dock_cache: dict[str, tuple[int, tuple[float, float] | None]] = {}
 
 
 def _track_work_phase(seen: dict[str, str], device: SharkVacuum) -> str | None:
-    """Remember the last Vacuuming/Mopping phase of the clean in progress, so
-    a dock stop can be told apart: after vacuuming it's the switch to mopping,
-    after mopping it's the pad wash. Forgotten once the robot is plainly
-    docked (not busy at the dock)."""
+    """Remember where the clean in progress has got to, so dock stops and
+    outings can be told apart: a dock stop after vacuuming is the switch to
+    mopping, one after mopping is the pad wash ("Washed" once seen), and
+    mopping again after the wash is the UV stain check ("Stain check").
+    Forgotten once the robot is plainly docked (not busy at the dock)."""
     state = device.ha_state
+    last = seen.get(device.dsn)
     if state == "cleaning":
         phase = device.cleaning_phase
-        if phase in ("Vacuuming", "Mopping"):
+        if phase == "Mopping" and last in ("Washed", "Stain check"):
+            seen[device.dsn] = "Stain check"
+        elif phase in ("Vacuuming", "Mopping"):
             seen[device.dsn] = phase
-    elif state == "docked" and device.sys_st is not None and device.sys_st != SYS_ST_DOCK_ACTIVITY:
+    elif device.sys_st == SYS_ST_DOCK_ACTIVITY:
+        if last == "Mopping":
+            seen[device.dsn] = "Washed"
+    elif state == "docked" and device.sys_st is not None:
         seen.pop(device.dsn, None)
     return seen.get(device.dsn)
 

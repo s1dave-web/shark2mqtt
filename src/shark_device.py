@@ -57,6 +57,9 @@ from .const import (
 # on counts as having its pad washed.
 WASH_RADIUS = 0.9
 
+# evacuate value while the dock empties the bin (RV3023XEUK)
+EVACUATE_EMPTYING = 40
+
 logger = logging.getLogger(__name__)
 
 # Operating_Mode_Ex sys_st values used for state (observed on UR2850ZEUS).
@@ -553,8 +556,10 @@ class SharkVacuum:
 
     @property
     def is_evacuating(self) -> bool:
-        """Self-empty dock is actively emptying the bin."""
-        return self._get_int_prop(PROP_GET_EVACUATING) == 1
+        """Self-empty dock is actively emptying the bin. RV3023XEUK never
+        sets the evacuating flag; it reports evacuate = 40 while the dock
+        empties the bin at each dock stop."""
+        return self._get_int_prop(PROP_GET_EVACUATING) == 1 or self.evacuate_state == EVACUATE_EMPTYING
 
     @property
     def evacuate_state(self) -> int:
@@ -662,10 +667,13 @@ class SharkVacuum:
     @property
     def cleaning_phase(self) -> str:
         """What the robot is doing, in words: Docked, Vacuuming, Mopping,
-        Cleaning (phase unknown), Returning, Preparing to mop, Washing mop
-        pad, Drying mop pad, Paused, Idle or Error."""
+        UV stain check, Cleaning (phase unknown), Returning, Emptying bin,
+        Preparing to mop, Washing mop pad, Drying mop pad, Paused, Idle or
+        Error."""
         state = self.ha_state
         if state in ("returning", "docked"):
+            if self.is_evacuating:
+                return "Emptying bin"
             if self.preparing_to_mop:
                 return "Preparing to mop"
             if self.washing_mop_pad:
@@ -683,7 +691,7 @@ class SharkVacuum:
                 params = None
         if isinstance(params, dict):
             if params.get("Wet"):
-                return "Mopping"
+                return "UV stain check" if self.last_work_phase == "Stain check" else "Mopping"
             if params.get("Dry"):
                 return "Vacuuming"
         return "Cleaning"
@@ -720,7 +728,8 @@ class SharkVacuum:
     def preparing_to_mop(self) -> bool:
         """Mid Vacuum + Mop clean: back at the dock after vacuuming, where the
         dock empties the bin and the robot picks up its mop module."""
-        return self.sys_st == SYS_ST_DOCK_ACTIVITY and self.last_work_phase == "Vacuuming"
+        return (self.sys_st == SYS_ST_DOCK_ACTIVITY and self.last_work_phase == "Vacuuming"
+                and not self.is_evacuating)
 
     @property
     def washing_mop_pad(self) -> bool:

@@ -416,3 +416,33 @@ async def test_pad_dry_finishes_sensor_only_when_reported(mock_config):
     await client.publish_discovery(vacuum())
     calls = {c.args[0]: c.args[1] for c in client._publish.call_args_list}
     assert calls["homeassistant/sensor/shark2mqtt_DSN123_pad_dry_finishes/config"] == ""
+
+
+def test_emptying_bin_from_evacuate_40():
+    v = vacuum(evacuate=40, Operating_Mode_Ex='{"operating_mode":3,"sys_st":32}', MopPlateAttached=True)
+    assert v.is_evacuating
+    v.last_work_phase = "Vacuuming"
+    assert v.cleaning_phase == "Emptying bin"
+    assert vacuum(evacuate=0).is_evacuating is False
+
+
+def test_whole_run_with_uv_stain_check():
+    """29 Nov, Clean All: vacuum, dock, mop, wash, out again for the UV stain check, home."""
+    from src.main import _track_work_phase
+
+    seen = {}
+    dock = '{"operating_mode":3,"sys_st":32}'
+    steps = [
+        (VACUUMING, "Vacuuming"),
+        (dict(RETURNING_WITH_MOP, MopPlateAttached=False, Operating_Mode_Ex=dock, evacuate=40), "Emptying bin"),
+        (dict(RETURNING_WITH_MOP, Operating_Mode_Ex=dock), "Preparing to mop"),
+        (MOPPING, "Mopping"),
+        (dict(RETURNING_WITH_MOP, Operating_Mode_Ex=dock), "Washing mop pad"),
+        (MOPPING, "UV stain check"),
+        (dict(RETURNING_WITH_MOP, Operating_Mode_Ex='{"operating_mode":3,"sys_st":7}'), "Returning"),
+        (dict(Operating_Mode_Ex='{"operating_mode":3,"sys_st":13}'), "Docked"),
+    ]
+    for props, expected in steps:
+        v = vacuum(**props)
+        v.last_work_phase = _track_work_phase(seen, v)
+        assert v.cleaning_phase == expected, (props, v.last_work_phase)

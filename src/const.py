@@ -233,4 +233,5 @@ ERROR_CODES: dict[int, str] = {
     26: "Dustbin blockage",
     40: "Dustbin is blocked",
     48: "Mop pad missing",  # reported on RV2820YEUS (issue #27)
+    63: "Could not start: dock has no power?",  # RV3023XEUK, schedule fired with the dock unpowered
 }
