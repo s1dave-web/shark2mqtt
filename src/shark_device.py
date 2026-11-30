@@ -90,6 +90,8 @@ class SharkVacuum:
         # poll loop: a dock stop after vacuuming is the switch to mopping,
         # one after mopping is the pad wash.
         self.last_work_phase: str | None = None
+        # Last finished clean {start, end, minutes, result}, from CleanLog
+        self.last_clean: dict[str, Any] | None = None
         # AreasToClean_V3 as (value, updatedAt) from the shadow's reported and
         # desired sides, to work out which rooms the current clean covers.
         self._areas_reported: tuple[Any, str] | None = None
@@ -1044,6 +1046,10 @@ class SharkVacuum:
             attrs["next_scheduled_clean"] = nxt[0].isoformat() if nxt else None
             attrs["next_scheduled_clean_type"] = nxt[1].clean_type if nxt else None
             attrs["schedule_summary"] = schedule_summary(self.scheduled_cleans)
+        last = self.last_clean or {}
+        attrs["last_clean_start"] = last.get("start")
+        attrs["last_clean_minutes"] = last.get("minutes")
+        attrs["last_clean_result"] = last.get("result")
         if self.reports_pad_dry:
             finishes = self.pad_dry_finishes
             attrs["pad_dry_finishes"] = finishes.isoformat() if finishes else None

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import aiomqtt
 
+from .clean_log import RESULTS as CLEAN_RESULTS
 from .const import SETTING_SELECTS, SETTING_SWITCHES
 from .map_render_app import svg_to_png
 from .shark_device import SharkVacuum
@@ -573,6 +574,31 @@ class MqttClient:
         ):
             await self._publish_text_sensor(device, key, name, options, icon,
                                             enabled=attrs.get(key) is not None, diagnostic=diagnostic)
+
+        # Last clean: when it started, how long it ran and how it ended
+        # (tracked by CleanLog across the whole run, dock stops included)
+        await self._publish_text_sensor(
+            device, "last_clean_result", "Last clean result", CLEAN_RESULTS, "mdi:clipboard-check-outline")
+        for key, name, extra in (
+            ("last_clean_start", "Last clean",
+             {"device_class": "timestamp", "icon": "mdi:history"}),
+            ("last_clean_minutes", "Last clean duration",
+             {"device_class": "duration", "unit_of_measurement": "min", "icon": "mdi:timer-outline"}),
+        ):
+            await self._publish(
+                f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_{key}/config",
+                {
+                    "name": name,
+                    "unique_id": f"{uid}_{key}",
+                    "object_id": f"{slug}_{key}",
+                    "state_topic": f"{self._prefix}/{dsn}/attributes",
+                    "value_template": f"{{{{ value_json.{key} }}}}",
+                    **extra,
+                    **self._availability(dsn),
+                    "device": device.device_info,
+                },
+                retain=True,
+            )
 
         # Schedule: the next scheduled clean (timestamp, so HA shows "in 3
         # hours" and automations can use it) and a readable summary.

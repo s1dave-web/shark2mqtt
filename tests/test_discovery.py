@@ -31,6 +31,9 @@ BASE_ENTITIES = {
     ("_suction", "_suction_power_level"),
     ("_locate", "_find_robot"),
     ("_cleaning_phase", "_cleaning_phase"),
+    ("_last_clean_result", "_last_clean_result"),
+    ("_last_clean_start", "_last_clean_start"),
+    ("_last_clean_minutes", "_last_clean_minutes"),
 }
 ROOM_ENTITIES = {("_clean_mode", "_clean_mode")}
 MOP_ENTITIES = {("_water_flow", "_water_flow"), ("_mop_pad", "_mop_pad")}

@@ -23,6 +23,7 @@ from .schedule import seconds_until_fast_poll
 from .map_render_app import cleaning_phase, live_pose, parse_carpet, parse_map, render_app_svg
 from .mqtt_client import MqttClient
 from .shark_auth import SharkAuth
+from .clean_log import CleanLog
 from .shark_device import SYS_ST_DOCK_ACTIVITY, SharkVacuum
 from .skegox_api import SkegoxApi
 
@@ -385,6 +386,7 @@ async def poll_loop(
     wet_dry_seen: set[str] = set()
     # dsn -> last Vacuuming/Mopping phase of the clean in progress
     work_phases: dict[str, str] = {}
+    clean_log = CleanLog(config.token_dir)
 
     while True:
         any_active = False
@@ -463,6 +465,7 @@ async def poll_loop(
                 device.dock_position = _dock_position(
                     device.dsn, skegox_mard if skegox_mard.rooms else ayla)
                 device.last_work_phase = _track_work_phase(work_phases, device)
+                device.last_clean = clean_log.update(device)
                 await _publish_floor_plan(
                     mqtt, config, device,
                     skegox_mard if skegox_mard.rooms else ayla, rendered_maps,
