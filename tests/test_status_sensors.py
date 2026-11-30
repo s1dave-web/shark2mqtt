@@ -418,12 +418,13 @@ async def test_pad_dry_finishes_sensor_only_when_reported(mock_config):
     assert calls["homeassistant/sensor/shark2mqtt_DSN123_pad_dry_finishes/config"] == ""
 
 
-def test_emptying_bin_from_evacuate_40():
+def test_evacuate_40_is_not_emptying():
+    # 30 Nov: evacuate stayed 40 through whole dock stops (mop pick-up and
+    # pad wash alike), so it isn't a bin-emptying signal
     v = vacuum(evacuate=40, Operating_Mode_Ex='{"operating_mode":3,"sys_st":32}', MopPlateAttached=True)
-    assert v.is_evacuating
+    assert not v.is_evacuating
     v.last_work_phase = "Vacuuming"
-    assert v.cleaning_phase == "Emptying bin"
-    assert vacuum(evacuate=0).is_evacuating is False
+    assert v.cleaning_phase == "Preparing to mop"
 
 
 def test_whole_run_with_uv_stain_check():
@@ -434,7 +435,6 @@ def test_whole_run_with_uv_stain_check():
     dock = '{"operating_mode":3,"sys_st":32}'
     steps = [
         (VACUUMING, "Vacuuming"),
-        (dict(RETURNING_WITH_MOP, MopPlateAttached=False, Operating_Mode_Ex=dock, evacuate=40), "Emptying bin"),
         (dict(RETURNING_WITH_MOP, Operating_Mode_Ex=dock), "Preparing to mop"),
         (MOPPING, "Mopping"),
         (dict(RETURNING_WITH_MOP, Operating_Mode_Ex=dock), "Washing mop pad"),
