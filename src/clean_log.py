@@ -23,8 +23,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 FILE_NAME = "shark2mqtt_last_clean.json"
-# Shorter than this and the clean was stopped, not finished
-SHORT_CLEAN_SECONDS = 120
+# Less time than this out cleaning and the clean was stopped, not finished
+# (1 Dec: out for 61 s then home = 2.4 min overall, so count cleaning time,
+# not the whole run)
+SHORT_CLEAN_SECONDS = 180
 # sys_st while the dock is busy with the robot (mop pick-up, pad wash)
 SYS_ST_DOCK_ACTIVITY = 32
 
@@ -66,9 +68,17 @@ class CleanLog:
         run = self._running.get(dsn)
         if run is None:
             if state == "cleaning":
-                self._running[dsn] = {"start": now.isoformat(), "error": False}
+                self._running[dsn] = {"start": now.isoformat(), "error": False,
+                                      "cleaning_s": 0.0, "seen": now.isoformat()}
                 self._save()
             return self.last(dsn)
+
+        # time spent out cleaning, counted between polls
+        seen = datetime.fromisoformat(run.get("seen", run["start"]))
+        if run.get("was_cleaning", True):
+            run["cleaning_s"] = run.get("cleaning_s", 0.0) + max(0.0, (now - seen).total_seconds())
+        run["seen"] = now.isoformat()
+        run["was_cleaning"] = state == "cleaning"
 
         if state == "error":
             if not run["error"]:
@@ -86,7 +96,7 @@ class CleanLog:
             result = "Error"
         elif ended_away:
             result = "Stopped away from dock"
-        elif seconds < SHORT_CLEAN_SECONDS:
+        elif run.get("cleaning_s", seconds) < SHORT_CLEAN_SECONDS:
             result = "Stopped early"
         else:
             result = "Completed"
@@ -94,6 +104,7 @@ class CleanLog:
             "start": run["start"],
             "end": now.isoformat(),
             "minutes": round(seconds / 60),
+            "cleaning_minutes": round(run.get("cleaning_s", seconds) / 60),
             "result": result,
         }
         del self._running[dsn]

@@ -28,7 +28,7 @@ def test_full_clean_through_dock_stops(tmp_path):
     assert last is None
     last = run(log, [(55, dict(Operating_Mode_Ex=DOCKED))])
     assert last == {"start": T0.isoformat(), "end": (T0 + timedelta(minutes=55)).isoformat(),
-                    "minutes": 55, "result": "Completed"}
+                    "minutes": 55, "cleaning_minutes": 37, "result": "Completed"}
     # survives a restart
     assert CleanLog(str(tmp_path)).last("DSN123") == last
 
@@ -59,3 +59,13 @@ def test_no_directory_keeps_it_in_memory():
     log = CleanLog(None)
     log.update(vacuum(**VACUUMING), T0)
     assert log.update(vacuum(Operating_Mode_Ex=DOCKED), T0 + timedelta(minutes=10))["result"] == "Completed"
+
+
+def test_short_outing_with_slow_return_is_stopped_early(tmp_path):
+    # 1 Dec 14:30: out cleaning 61 s, then 80 s getting home = 2.4 min overall
+    last = run(CleanLog(str(tmp_path)), [
+        (0, VACUUMING),
+        (1.0, dict(RETURNING_WITH_MOP, Operating_Mode_Ex='{"operating_mode":3,"sys_st":7}')),
+        (2.4, dict(Operating_Mode_Ex=DOCKED)),
+    ])
+    assert last["result"] == "Stopped early" and last["minutes"] == 2
