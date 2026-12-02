@@ -1159,6 +1159,17 @@ class MqttClient:
                 return device.to_robot_room_names(display_rooms)
             return list(display_rooms)
 
+        if command == "set_property":
+            # Advanced: write one robot property as the app would, for
+            # mapping settings we don't have a control for yet. Logged.
+            name, value = params.get("name"), params.get("value")
+            if not isinstance(name, str) or not name or value is None:
+                logger.warning("set_property requires 'name' and 'value' in params")
+                return
+            logger.info("set_property %s=%s on %s", name, value, device_id)
+            await handler.set_setting(device_id, name, value)
+            return
+
         if command == "clean_room":
             room = params.get("room", "")
             if not room:

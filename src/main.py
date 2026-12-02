@@ -74,7 +74,7 @@ class CommandRouter:
     async def set_water_flow(self, device_id: str, level: str) -> None:
         await self._api_for(device_id).set_water_flow(device_id, level)
 
-    async def set_setting(self, device_id: str, prop: str, value: int) -> None:
+    async def set_setting(self, device_id: str, prop: str, value: Any) -> None:
         """Write a robot setting (e.g. under_glow_lights) as the app does."""
         api = self._api_for(device_id)
         if api is self._ayla:

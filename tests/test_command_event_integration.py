@@ -452,3 +452,17 @@ async def test_setting_select_ignores_unknown_option():
         [FakeMessage(f"shark2mqtt/{dsn}/setting/pad_dry_duration", "3 hours")],
         {dsn: _make_wet_dry_device(dsn)}, handler=handler)
     handler.set_setting.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_set_property_command_writes_raw_property():
+    import json as _json
+
+    dsn = "DSN123"
+    handler = AsyncMock()
+    dnd = {"id": 0, "modifier": 130, "startTimeMin": 1380, "endTimeMin": 420}
+    await _run_listener_with_messages(
+        [FakeMessage(f"shark2mqtt/{dsn}/send_command",
+                     _json.dumps({"command": "set_property", "params": {"name": "dnd_info", "value": dnd}}))],
+        {dsn: _make_wet_dry_device(dsn)}, handler=handler)
+    handler.set_setting.assert_awaited_once_with(dsn, "dnd_info", dnd)
