@@ -220,7 +220,7 @@ ERROR_CODES: dict[int, str] = {
     7: "Cliff sensor is blocked",
     8: "Battery power is low",
     9: "No dustbin",
-    10: "Fall sensor is blocked",
+    10: "Not level: move to a flat surface (or fall sensor blocked)",  # RV3023XEUK app: "move me to a level surface"
     11: "Front wheel is stuck",
     12: "Wrong power adapter",
     13: "Switched off",
