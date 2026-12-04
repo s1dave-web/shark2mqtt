@@ -217,7 +217,7 @@ ERROR_CODES: dict[int, str] = {
     4: "Brushroll stuck",
     5: "Side wheel is stuck",
     6: "Bumper is stuck",
-    7: "Cliff sensor is blocked",
+    7: "Too close to a drop: move away from the edge (or cliff sensor blocked)",  # RV3023XEUK app: "too close to a cliff"
     8: "Battery power is low",
     9: "No dustbin",
     10: "Not level: move to a flat surface (or fall sensor blocked)",  # RV3023XEUK app: "move me to a level surface"
