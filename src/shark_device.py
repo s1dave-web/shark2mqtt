@@ -670,6 +670,8 @@ class SharkVacuum:
         Error."""
         state = self.ha_state
         if state in ("returning", "docked"):
+            if self.sys_st == SYS_ST_DOCK_ACTIVITY and self.last_work_phase == "Idle":
+                return "Starting clean"
             if self.preparing_to_mop:
                 return "Preparing to mop"
             if self.washing_mop_pad:
@@ -738,7 +740,8 @@ class SharkVacuum:
         if self.mop_pad != "Attached":
             return False
         if self.sys_st is not None:
-            return self.sys_st == SYS_ST_DOCK_ACTIVITY and self.last_work_phase != "Vacuuming"
+            return (self.sys_st == SYS_ST_DOCK_ACTIVITY
+                    and self.last_work_phase not in ("Vacuuming", "Idle"))
         if self.ha_state != "returning" or self.dock_position is None:
             return False
         from .map_render_app import live_pose  # noqa: PLC0415 (avoid import cycle)

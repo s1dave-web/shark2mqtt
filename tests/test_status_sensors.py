@@ -114,7 +114,7 @@ async def test_discovery_uses_words_and_retracts_old_binary_sensors(mock_config)
 
     health = cfg("battery_health")
     assert health["device_class"] == "enum" and health["options"] == ["Good", "Replace"]
-    assert cfg("cleaning_phase")["options"][:3] == ["Docked", "Vacuuming", "Mopping"]
+    assert cfg("cleaning_phase")["options"][:4] == ["Docked", "Starting clean", "Vacuuming", "Mopping"]
     assert cfg("mop_pad")["value_template"] == "{{ value_json.mop_pad }}"
     for old in ("replace_battery", "recommend_randr"):
         assert cfg(old, "binary_sensor") == ""
@@ -382,7 +382,7 @@ def test_work_phase_tracking():
     assert _track_work_phase(seen, vacuum(**MOPPING)) == "Mopping"
     idle = vacuum(Operating_Mode_Ex='{"operating_mode":3,"sys_st":13}')
     assert idle.ha_state == "docked"
-    assert _track_work_phase(seen, idle) is None
+    assert _track_work_phase(seen, idle) == "Idle"
 
 
 def test_pad_drying_phase_and_finish_time():
@@ -446,3 +446,9 @@ def test_whole_run_with_uv_stain_check():
         v = vacuum(**props)
         v.last_work_phase = _track_work_phase(seen, v)
         assert v.cleaning_phase == expected, (props, v.last_work_phase)
+
+
+def test_dock_activity_before_a_clean_is_starting_clean():
+    # 6 Dec 14:30:00: dock busy (sys_st 32) for ~20 s before the robot left
+    assert _at_dock(32, "Idle") == "Starting clean"
+    assert _at_dock(32, "Idle", mop=False) == "Starting clean"

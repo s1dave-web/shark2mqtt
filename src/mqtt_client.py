@@ -567,7 +567,7 @@ class MqttClient:
             ("mop_pad", "Mop pad", ["Attached", "Removed"], "mdi:water-outline", False),
             ("robot_water_tank", "Robot water tank", ["OK", "Empty", "Removed"], "mdi:cup-water", False),
             ("cleaning_phase", "Cleaning phase",
-             ["Docked", "Vacuuming", "Mopping", "Cleaning", "UV stain check", "Returning", "Emptying bin", "Preparing to mop", "Washing mop pad",
+             ["Docked", "Starting clean", "Vacuuming", "Mopping", "Cleaning", "UV stain check", "Returning", "Emptying bin", "Preparing to mop", "Washing mop pad",
               "Drying mop pad", "Paused",
               "Idle", "Error"],
              "mdi:robot-vacuum", False),

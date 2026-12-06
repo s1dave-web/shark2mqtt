@@ -258,7 +258,8 @@ def _track_work_phase(seen: dict[str, str], device: SharkVacuum) -> str | None:
     outings can be told apart: a dock stop after vacuuming is the switch to
     mopping, one after mopping is the pad wash ("Washed" once seen), and
     mopping again after the wash is the UV stain check ("Stain check").
-    Forgotten once the robot is plainly docked (not busy at the dock)."""
+    Set to "Idle" once the robot is plainly docked (not busy at the dock),
+    so dock activity before the next clean leaves is "Starting clean"."""
     state = device.ha_state
     last = seen.get(device.dsn)
     if state == "cleaning":
@@ -271,7 +272,8 @@ def _track_work_phase(seen: dict[str, str], device: SharkVacuum) -> str | None:
         if last == "Mopping":
             seen[device.dsn] = "Washed"
     elif state == "docked" and device.sys_st is not None:
-        seen.pop(device.dsn, None)
+        # plainly docked: the next dock activity starts a new clean
+        seen[device.dsn] = "Idle"
     return seen.get(device.dsn)
 
 
